@@ -3,6 +3,7 @@ import { PageView, MembershipInquiry, Project, RotaryEvent, NewsArticle } from '
 import { StorageService } from '../services/api';
 import { AdminAnnouncementsPage } from './AdminAnnouncementsPage';
 import { AdminInterviewModal } from './AdminInterviewModal';
+import { ApplicationNotificationModal } from './ApplicationNotificationModal';
 import { SubmittedApplication } from '../data/rcmMemberData';
 import {
   getSavedApplications,
@@ -35,6 +36,7 @@ import {
   Mail,
   Send,
   RotateCcw,
+  Clock
 } from 'lucide-react';
 
 interface AdminDashboardProps {
@@ -64,8 +66,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [applications, setApplications] = useState<SubmittedApplication[]>([]);
   const [selectedApp, setSelectedApp] = useState<SubmittedApplication | null>(null);
   const [isInterviewModalOpen, setIsInterviewModalOpen] = useState(false);
+  const [selectedNotificationApp, setSelectedNotificationApp] = useState<SubmittedApplication | null>(null);
+  const [isNotificationModalOpen, setIsNotificationModalOpen] = useState(false);
   const [appSearch, setAppSearch] = useState('');
-  const [appStatusFilter, setAppStatusFilter] = useState<'ALL' | 'Pending Review' | 'Approved for Interview' | 'Interview Scheduled' | 'Rejected'>('ALL');
+  const [appStatusFilter, setAppStatusFilter] = useState<'ALL' | 'Pending Review' | 'Approved for Interview' | 'Interview Scheduled' | 'Rejected' | 'Account Created' | 'Awaiting Sign-Up'>('ALL');
 
   const loadApplications = async () => {
     try {
@@ -89,6 +93,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const pendingApps = applications.filter((a) => a.status === 'Pending Review');
 
   const handleUpdateApplication = async (id: string, updates: Partial<SubmittedApplication>) => {
+    // Optimistically update UI state immediately
+    setApplications((prev) => prev.map((a) => (a.id === id ? { ...a, ...updates } : a)));
+    if (selectedApp && selectedApp.id === id) {
+      setSelectedApp((prev) => (prev ? { ...prev, ...updates } : null));
+    }
+    if (selectedNotificationApp && selectedNotificationApp.id === id) {
+      setSelectedNotificationApp((prev) => (prev ? { ...prev, ...updates } : null));
+    }
+
     try {
       const updatedList = await updateApplicationDetailsInSupabase(id, updates);
       setApplications(updatedList);
@@ -96,10 +109,44 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         const refreshed = updatedList.find((a) => a.id === id) || null;
         setSelectedApp(refreshed);
       }
+      if (selectedNotificationApp && selectedNotificationApp.id === id) {
+        const refreshed = updatedList.find((a) => a.id === id) || null;
+        setSelectedNotificationApp(refreshed);
+      }
     } catch (err: any) {
       console.error('Failed to update app in Supabase:', err);
-      alert(`Failed to update application in Supabase: ${err.message || err}`);
+      const fallbackList = updateApplicationDetails(id, updates);
+      setApplications(fallbackList);
+      alert(`Updated application status in local state. (Supabase notice: ${err.message || err})`);
     }
+  };
+
+  const handleQuickApprove = async (app: SubmittedApplication) => {
+    const confirmApprove = window.confirm(
+      `Approve membership application for ${app.fullName} (${app.email})?\n\nThis will:\n1. Update application status to "Approved" in Supabase\n2. Trigger a real notification email via Resend with sign-up instructions\n3. Allow the applicant to register using the "Approved Sign Up" flow.`
+    );
+    if (!confirmApprove) return;
+
+    await handleUpdateApplication(app.id, {
+      status: 'Approved',
+      approvalDate: new Date().toISOString(),
+      approvedBy: currentUser?.name || 'Pres. Eduardo Francisco (Admin)',
+    });
+    alert(`✅ ${app.fullName} has been APPROVED!\nA real notification email with sign-up instructions has been dispatched to ${app.email}.`);
+  };
+
+  const handleQuickReject = async (app: SubmittedApplication) => {
+    const reason = window.prompt(
+      `Reject application for ${app.fullName} (${app.email})?\n\nEnter reason or committee remarks to include in notification email:`,
+      'Application not approved by Membership Committee at this stage.'
+    );
+    if (reason === null) return; // User cancelled
+
+    await handleUpdateApplication(app.id, {
+      status: 'Rejected',
+      adminRemarks: reason || 'Application not approved at this time.',
+    });
+    alert(`❌ ${app.fullName}'s application status set to "Rejected".\nA notification email has been dispatched to ${app.email}.`);
   };
 
   // Inquiries & System Logs State
@@ -364,6 +411,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 { id: 'Pending Review', label: 'Pending Review', count: pendingApps.length, highlight: true },
                 { id: 'Approved for Interview', label: 'Approved for Interview', count: applications.filter(a => a.status === 'Approved for Interview').length },
                 { id: 'Interview Scheduled', label: 'Interview Scheduled', count: applications.filter(a => a.status === 'Interview Scheduled' || a.status === 'Interview Confirmed').length },
+                { id: 'Account Created', label: '✅ Account Created', count: applications.filter(a => a.accountCreated).length },
+                { id: 'Awaiting Sign-Up', label: '⏳ Awaiting Sign-Up', count: applications.filter(a => !a.accountCreated).length },
                 { id: 'Rejected', label: 'Rejected / Archived', count: applications.filter(a => a.status === 'Rejected').length },
               ].map((f) => {
                 const isSel = appStatusFilter === f.id;
@@ -399,7 +448,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <th className="p-3">Applicant Name & Contact</th>
                     <th className="p-3">Classification & Company</th>
                     <th className="p-3">Dynamic Interview Week</th>
-                    <th className="p-3">Status</th>
+                    <th className="p-3">Review Status</th>
+                    <th className="p-3">Account Status</th>
                     <th className="p-3 text-right">Actions</th>
                   </tr>
                 </thead>
@@ -409,6 +459,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       if (appStatusFilter !== 'ALL') {
                         if (appStatusFilter === 'Interview Scheduled') {
                           if (a.status !== 'Interview Scheduled' && a.status !== 'Interview Confirmed') return false;
+                        } else if (appStatusFilter === 'Account Created') {
+                          if (!a.accountCreated) return false;
+                        } else if (appStatusFilter === 'Awaiting Sign-Up') {
+                          if (a.accountCreated) return false;
                         } else if (a.status !== appStatusFilter) {
                           return false;
                         }
@@ -446,28 +500,110 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           )}
                         </td>
                         <td className="p-3">
-                          <span className={`inline-block font-extrabold px-2.5 py-1 rounded-full text-[10px] uppercase ${
-                            app.status === 'Approved for Interview' || app.status === 'Interview Scheduled' || app.status === 'Interview Confirmed'
-                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                              : app.status === 'Rejected'
-                              ? 'bg-rose-100 text-rose-800 border border-rose-300'
-                              : 'bg-amber-100 text-amber-900 border border-amber-300'
-                          }`}>
-                            {app.status}
-                          </span>
+                          <select
+                            value={app.status}
+                            onChange={(e) => handleUpdateApplication(app.id, { status: e.target.value as any })}
+                            className={`p-1.5 rounded-lg border text-xs font-montserrat font-bold cursor-pointer transition shadow-sm ${
+                              app.status === 'Approved'
+                                ? 'bg-emerald-100 text-emerald-950 border-emerald-400 font-extrabold hover:bg-emerald-200'
+                                : app.status === 'Approved for Interview' || app.status === 'Interview Scheduled' || app.status === 'Interview Confirmed'
+                                ? 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                                : app.status === 'Rejected'
+                                ? 'bg-rose-50 text-rose-900 border-rose-300 hover:bg-rose-100'
+                                : 'bg-amber-50 text-amber-950 border-amber-300 hover:bg-amber-100'
+                            }`}
+                          >
+                            <option value="Pending Review">⏳ Pending Review</option>
+                            <option value="Approved">🎉 Approved (Sign-Up Enabled)</option>
+                            <option value="Approved for Interview">🎯 Approved for Interview</option>
+                            <option value="Interview Scheduled">📅 Interview Scheduled</option>
+                            <option value="Interview Confirmed">✅ Interview Confirmed</option>
+                            <option value="Rejected">❌ Rejected</option>
+                            <option value="Contacted">📞 Contacted</option>
+                            <option value="Archived">📁 Archived</option>
+                          </select>
+                        </td>
+                        <td className="p-3">
+                          {app.accountCreated ? (
+                            <div className="space-y-1">
+                              <span className="inline-flex items-center gap-1 font-montserrat font-extrabold px-2.5 py-1 rounded-full text-[10px] uppercase bg-emerald-100 text-emerald-900 border border-emerald-300 shadow-sm">
+                                <CheckCircle2 className="w-3 h-3 text-emerald-700" />
+                                <span>Account Created</span>
+                              </span>
+                              {app.accountCreatedAt && (
+                                <span className="text-[10px] text-slate-500 block font-mono">
+                                  {new Date(app.accountCreatedAt).toLocaleDateString('en-US', {
+                                    month: 'short',
+                                    day: 'numeric',
+                                    year: 'numeric',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="space-y-1">
+                              <span className="inline-flex items-center gap-1 font-montserrat font-bold px-2.5 py-1 rounded-full text-[10px] uppercase bg-amber-50 text-amber-900 border border-amber-300 shadow-sm">
+                                <Clock className="w-3 h-3 text-amber-700" />
+                                <span>Awaiting Sign-Up</span>
+                              </span>
+                              <span className="text-[10px] text-slate-400 block">
+                                Pending Approved Sign-Up
+                              </span>
+                            </div>
+                          )}
                         </td>
                         <td className="p-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedApp(app);
-                              setIsInterviewModalOpen(true);
-                            }}
-                            className="bg-blue-950 hover:bg-blue-900 text-amber-400 font-bold px-3 py-1.5 rounded-lg text-xs shadow flex items-center gap-1 ml-auto cursor-pointer"
-                          >
-                            <Calendar className="w-3.5 h-3.5" />
-                            <span>Schedule / Review</span>
-                          </button>
+                          <div className="flex items-center justify-end flex-wrap gap-1.5">
+                            {app.status !== 'Approved' && (
+                              <button
+                                type="button"
+                                onClick={() => handleQuickApprove(app)}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-montserrat font-extrabold text-[11px] uppercase transition-all cursor-pointer inline-flex items-center space-x-1 shadow-sm"
+                                title="Approve application and send registration email"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>APPROVE</span>
+                              </button>
+                            )}
+
+                            {app.status !== 'Rejected' && (
+                              <button
+                                type="button"
+                                onClick={() => handleQuickReject(app)}
+                                className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-montserrat font-extrabold text-[11px] uppercase transition-all cursor-pointer inline-flex items-center space-x-1 shadow-sm"
+                                title="Reject application and send rejection email"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                <span>REJECT</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedApp(app);
+                                setIsInterviewModalOpen(true);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-blue-950 hover:bg-blue-900 text-amber-400 border border-amber-400/40 font-montserrat font-bold text-[11px] uppercase transition-all cursor-pointer inline-flex items-center space-x-1 shadow-sm"
+                            >
+                              <Calendar className="w-3.5 h-3.5" />
+                              <span>INTERVIEW</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedNotificationApp(app);
+                                setIsNotificationModalOpen(true);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-blue-950 font-montserrat font-extrabold text-[11px] uppercase transition-all cursor-pointer inline-flex items-center space-x-1 shadow-sm"
+                            >
+                              <Mail className="w-3.5 h-3.5" />
+                              <span>EMAIL</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -863,6 +999,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         isOpen={isInterviewModalOpen}
         onClose={() => setIsInterviewModalOpen(false)}
         onUpdateApplication={handleUpdateApplication}
+        theme="light"
+      />
+
+      {/* Inspect Email Modal */}
+      <ApplicationNotificationModal
+        application={selectedNotificationApp}
+        isOpen={isNotificationModalOpen}
+        onClose={() => setIsNotificationModalOpen(false)}
         theme="light"
       />
     </div>

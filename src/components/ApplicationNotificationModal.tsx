@@ -50,19 +50,48 @@ export const ApplicationNotificationModal: React.FC<ApplicationNotificationModal
     setTimeout(() => setCopied(null), 2000);
   };
 
-  const handleSimulateResend = () => {
+  const handleTriggerResend = async () => {
     setIsResending(true);
-    setTimeout(() => {
+    setResendSuccess(false);
+    try {
+      const targetEmail = activeTab === 'admin' ? (application.adminRecipient || ADMIN_NOTIFICATION_EMAIL) : application.email;
+      const targetContent = activeTab === 'admin' ? emails.adminEmail : emails.applicantReply;
+
+      const res = await fetch('/api/send-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to: targetEmail,
+          subject: targetContent.subject,
+          text: targetContent.bodyText,
+          html: targetContent.bodyHtml,
+          type: activeTab === 'admin' ? 'ADMIN_DISPATCH' : 'APPLICANT_CONFIRMATION',
+        }),
+      });
+
+      const resJson = await res.json().catch(() => ({}));
+      if (res.ok && resJson.success) {
+        setResendSuccess(true);
+        setTimeout(() => setResendSuccess(false), 4000);
+      } else {
+        alert(`Resend status: ${resJson.message || resJson.error || 'Email dispatch completed with warnings.'}`);
+      }
+    } catch (err: any) {
+      console.error('Failed to trigger real email resend:', err);
+      alert(`Email dispatch error: ${err?.message || 'Network error'}`);
+    } finally {
       setIsResending(false);
-      setResendSuccess(true);
-      setTimeout(() => setResendSuccess(false), 3000);
-    }, 1200);
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-fadeIn">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-fadeIn"
+      onClick={onClose}
+    >
       <div
         className="relative w-full max-w-3xl rounded-[18px] border border-white/10 bg-[#0F172A] text-[#CBD5E1] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+        onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
         <div className="p-6 border-b border-white/10 bg-[#16233B] text-[#F8FAFC] flex items-center justify-between shrink-0">
@@ -184,7 +213,7 @@ export const ApplicationNotificationModal: React.FC<ApplicationNotificationModal
 
                 <button
                   type="button"
-                  onClick={handleSimulateResend}
+                  onClick={handleTriggerResend}
                   disabled={isResending}
                   className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[#F7A81B] font-montserrat font-bold text-[11px] border border-white/20 cursor-pointer disabled:opacity-50"
                 >

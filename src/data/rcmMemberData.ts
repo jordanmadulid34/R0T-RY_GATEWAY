@@ -84,6 +84,9 @@ export interface SubmittedApplication {
   reschedulePreferredDate?: string;
   interviewHistory?: InterviewHistoryItem[];
   notificationHistory?: NotificationHistoryItem[];
+  accountCreated?: boolean;
+  accountCreatedAt?: string;
+  accountRole?: string;
   createdAt?: string;
   updatedAt?: string;
 }

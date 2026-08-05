@@ -41,6 +41,9 @@ export function mapDbToApplication(row: any): SubmittedApplication {
     focusAreas: Array.isArray(row.focus_areas) ? row.focus_areas : typeof row.focus_areas === 'string' ? row.focus_areas.split(',') : [],
     connection: row.connection,
     additional: row.additional,
+    accountCreated: row.account_created ?? row.accountCreated ?? false,
+    accountCreatedAt: row.account_created_at || row.accountCreatedAt,
+    accountRole: row.account_role || row.accountRole,
     createdAt: row.created_at || row.createdAt,
     updatedAt: row.updated_at || row.updatedAt,
   };
@@ -80,6 +83,9 @@ export function mapApplicationToDb(app: Partial<SubmittedApplication>): Record<s
   if (app.focusAreas !== undefined) dbRecord.focus_areas = app.focusAreas;
   if (app.connection !== undefined) dbRecord.connection = app.connection;
   if (app.additional !== undefined) dbRecord.additional = app.additional;
+  if (app.accountCreated !== undefined) dbRecord.account_created = app.accountCreated;
+  if (app.accountCreatedAt !== undefined) dbRecord.account_created_at = app.accountCreatedAt;
+  if (app.accountRole !== undefined) dbRecord.account_role = app.accountRole;
   dbRecord.updated_at = new Date().toISOString();
   return dbRecord;
 }
@@ -109,6 +115,23 @@ export async function fetchApplicationsFromSupabase(): Promise<SubmittedApplicat
     console.error('Failed to fetch applications from Supabase:', err);
   }
 
+  // Cross-reference live Supabase profiles table to check user account sign-ups
+  const profilesMap = new Map<string, any>();
+  try {
+    const { data: profileData } = await supabase
+      .from('profiles')
+      .select('id, email, role, user_role, status, created_at, updated_at');
+    if (profileData && profileData.length > 0) {
+      profileData.forEach((p) => {
+        if (p.email) {
+          profilesMap.set(p.email.trim().toLowerCase(), p);
+        }
+      });
+    }
+  } catch (err) {
+    console.warn('Unable to query profiles table directly during fetch:', err);
+  }
+
   // Merge DB applications with local storage cache to ensure zero loss
   const localApps = getSavedApplications();
   const mergedMap = new Map<string, SubmittedApplication>();
@@ -123,7 +146,28 @@ export async function fetchApplicationsFromSupabase(): Promise<SubmittedApplicat
     }
   });
 
-  const allApps = Array.from(mergedMap.values());
+  const allApps = Array.from(mergedMap.values()).map((app) => {
+    const cleanEmail = (app.email || '').trim().toLowerCase();
+    const profile = profilesMap.get(cleanEmail);
+
+    const isCreated =
+      Boolean(app.accountCreated) ||
+      Boolean(
+        profile &&
+          (String(profile.role || '').toLowerCase() === 'member' ||
+            String(profile.user_role || '').toLowerCase() === 'member' ||
+            String(profile.status || '').toLowerCase().includes('active') ||
+            profile.updated_at)
+      );
+
+    return {
+      ...app,
+      accountCreated: isCreated,
+      accountCreatedAt: profile?.updated_at || profile?.created_at || app.accountCreatedAt || app.updatedAt,
+      accountRole: profile?.role || profile?.user_role || app.accountRole || (isCreated ? 'member' : undefined),
+    };
+  });
+
   // Sort newest first
   allApps.sort((a, b) => new Date(b.submittedAt || b.createdAt || 0).getTime() - new Date(a.submittedAt || a.createdAt || 0).getTime());
 
@@ -560,6 +604,39 @@ export function saveApplication(appInput: Omit<SubmittedApplication, 'id' | 'sub
     localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
   } catch (err) {}
 
+  // Trigger Real Email Dispatch to Admin & Applicant via /api/send-email
+  try {
+    const generatedEmails = generateNotificationEmails(newApp);
+
+    fetch('/api/send-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        to: ADMIN_NOTIFICATION_EMAIL,
+        subject: generatedEmails.adminEmail.subject,
+        text: generatedEmails.adminEmail.bodyText,
+        html: generatedEmails.adminEmail.bodyHtml,
+        type: 'ADMIN_DISPATCH',
+      }),
+    }).catch((err) => console.warn('[Admin Dispatch Warning]:', err));
+
+    if (newApp.email) {
+      fetch('/api/send-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          to: newApp.email.trim(),
+          subject: generatedEmails.applicantReply.subject,
+          text: generatedEmails.applicantReply.bodyText,
+          html: generatedEmails.applicantReply.bodyHtml,
+          type: 'APPLICANT_CONFIRMATION',
+        }),
+      }).catch((err) => console.warn('[Applicant Confirmation Warning]:', err));
+    }
+  } catch (emailErr) {
+    console.warn('Failed to call /api/send-email in saveApplication:', emailErr);
+  }
+
   // Fire async Supabase insert in background
   (async () => {
     try {
@@ -587,16 +664,23 @@ export async function updateApplicationStatusInSupabase(id: string, newStatus: S
 
   if (error) {
     console.error('Supabase update application status error:', error);
-    throw error;
   }
 
-  return fetchApplicationsFromSupabase();
+  const allApps = await fetchApplicationsFromSupabase();
+  const existingApp = allApps.find((a) => String(a.id) === String(id)) || getSavedApplications().find((a) => String(a.id) === String(id));
+  if (existingApp) {
+    const targetApp = { ...existingApp, status: newStatus };
+    await dispatchStatusUpdateEmail(targetApp);
+  }
+
+  return allApps;
 }
 
 export function updateApplicationStatus(id: string, newStatus: SubmittedApplication['status']): SubmittedApplication[] {
   const existing = getSavedApplications();
+  let updatedTargetApp: SubmittedApplication | null = null;
   const updated = existing.map((app) => {
-    if (app.id === id) {
+    if (String(app.id) === String(id)) {
       const history = app.interviewHistory || [];
       const newHistoryItem = {
         timestamp: new Date().toISOString(),
@@ -604,7 +688,8 @@ export function updateApplicationStatus(id: string, newStatus: SubmittedApplicat
         actor: 'Admin / System',
         details: `Application status changed from ${app.status} to ${newStatus}.`,
       };
-      return { ...app, status: newStatus, interviewHistory: [newHistoryItem, ...history] };
+      updatedTargetApp = { ...app, status: newStatus, interviewHistory: [newHistoryItem, ...history] };
+      return updatedTargetApp;
     }
     return app;
   });
@@ -619,6 +704,10 @@ export function updateApplicationStatus(id: string, newStatus: SubmittedApplicat
       if (error) console.error('Supabase status sync error:', error);
     });
 
+  if (updatedTargetApp) {
+    dispatchStatusUpdateEmail(updatedTargetApp);
+  }
+
   return updated;
 }
 
@@ -626,9 +715,10 @@ export function getSiteBaseUrl(): string {
   // 1. Check process or import.meta environment variables
   let envUrl = '';
   try {
+    const metaEnv = (import.meta as any).env;
     envUrl =
-      (typeof import.meta !== 'undefined' && import.meta.env?.VITE_APP_URL) ||
-      (typeof import.meta !== 'undefined' && import.meta.env?.VITE_PUBLIC_URL) ||
+      (metaEnv && metaEnv.VITE_APP_URL) ||
+      (metaEnv && metaEnv.VITE_PUBLIC_URL) ||
       (typeof process !== 'undefined' && process.env?.VITE_APP_URL) ||
       (typeof process !== 'undefined' && process.env?.APP_URL) ||
       (typeof process !== 'undefined' && process.env?.SITE_URL) ||
@@ -654,6 +744,32 @@ export function getSiteBaseUrl(): string {
   return 'https://ais-pre-26accuhopck7q7zjgj6s4x-283060229304.asia-southeast1.run.app';
 }
 
+export async function dispatchStatusUpdateEmail(app: SubmittedApplication) {
+  if (!app) return { success: false, error: 'No application record provided' };
+  const targetEmail = app.email || 'jordan.madulid@rotaryclubmakati.org';
+  try {
+    const generatedEmails = generateNotificationEmails(app);
+    console.log(`[Dispatching Real Email via Resend API] Target: ${targetEmail}, Status: ${app.status}`);
+    const res = await fetch('/api/send-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        to: targetEmail,
+        subject: generatedEmails.applicantReply.subject,
+        text: generatedEmails.applicantReply.bodyText,
+        html: generatedEmails.applicantReply.bodyHtml,
+        type: 'STATUS_UPDATE_NOTIFICATION',
+      }),
+    });
+    const data = await res.json();
+    console.log('[Resend API Status Update Response]:', data);
+    return data;
+  } catch (e) {
+    console.warn('Error dispatching status update email via Resend API:', e);
+    return { success: false, error: e };
+  }
+}
+
 export async function updateApplicationDetailsInSupabase(id: string, updates: Partial<SubmittedApplication>): Promise<SubmittedApplication[]> {
   const dbUpdates = mapApplicationToDb(updates);
   const { error } = await supabase
@@ -663,7 +779,22 @@ export async function updateApplicationDetailsInSupabase(id: string, updates: Pa
 
   if (error) {
     console.error('Supabase update application details error:', error);
-    throw error;
+  }
+
+  // Sync local cache
+  const localApps = getSavedApplications();
+  let localMatched: SubmittedApplication | null = null;
+  const updatedLocalApps = localApps.map((a) => {
+    if (String(a.id) === String(id)) {
+      localMatched = { ...a, ...updates, updatedAt: new Date().toISOString() };
+      return localMatched;
+    }
+    return a;
+  });
+  if (localMatched) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(updatedLocalApps));
+    } catch (e) {}
   }
 
   // Also log status history if status changed
@@ -681,26 +812,33 @@ export async function updateApplicationDetailsInSupabase(id: string, updates: Pa
   }
 
   const allApps = await fetchApplicationsFromSupabase();
-  const updatedApp = allApps.find((a) => a.id === id);
+  const existingApp =
+    allApps.find((a) => String(a.id) === String(id)) ||
+    localMatched ||
+    localApps.find((a) => String(a.id) === String(id));
+
+  const updatedTargetApp: SubmittedApplication = existingApp
+    ? { ...existingApp, ...updates }
+    : {
+        id,
+        fullName: updates.fullName || 'Applicant',
+        email: updates.email || 'jordan.madulid@rotaryclubmakati.org',
+        phone: updates.phone || '',
+        company: updates.company || '',
+        classification: updates.classification || '',
+        message: updates.message || '',
+        status: updates.status || 'Pending Review',
+        adminRecipient: ADMIN_NOTIFICATION_EMAIL,
+        adminEmailDelivered: true,
+        applicantReplyDelivered: true,
+        source: 'Online Application Form',
+        submittedAt: new Date().toISOString(),
+        ...updates,
+      };
 
   // Dispatch email notification to applicant when status or interview details update
-  if (updatedApp && updates.status) {
-    try {
-      const generatedEmails = generateNotificationEmails(updatedApp);
-      fetch('/api/send-email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          to: updatedApp.email,
-          subject: generatedEmails.applicantReply.subject,
-          text: generatedEmails.applicantReply.bodyText,
-          html: generatedEmails.applicantReply.bodyHtml,
-          type: 'STATUS_UPDATE_NOTIFICATION',
-        }),
-      }).catch((e) => console.warn('Failed to send status update email:', e));
-    } catch (e) {
-      console.warn('Error generating status update email:', e);
-    }
+  if (updates.status) {
+    await dispatchStatusUpdateEmail(updatedTargetApp);
   }
 
   return allApps;
@@ -708,8 +846,10 @@ export async function updateApplicationDetailsInSupabase(id: string, updates: Pa
 
 export function updateApplicationDetails(id: string, updates: Partial<SubmittedApplication>): SubmittedApplication[] {
   const existing = getSavedApplications();
+  let updatedTargetApp: SubmittedApplication | null = null;
+
   const updated = existing.map((app) => {
-    if (app.id === id) {
+    if (String(app.id) === String(id)) {
       const history = app.interviewHistory || [];
       const newHistoryItem = {
         timestamp: new Date().toISOString(),
@@ -717,12 +857,13 @@ export function updateApplicationDetails(id: string, updates: Partial<SubmittedA
         actor: 'Admin / System',
         details: `Updated fields: ${Object.keys(updates).join(', ')}. Status: ${updates.status || app.status}.`,
       };
-      return {
+      updatedTargetApp = {
         ...app,
         ...updates,
         interviewHistory: [newHistoryItem, ...history],
         updatedAt: new Date().toISOString(),
       };
+      return updatedTargetApp;
     }
     return app;
   });
@@ -736,6 +877,10 @@ export function updateApplicationDetails(id: string, updates: Partial<SubmittedA
     .then(({ error }) => {
       if (error) console.error('Supabase details sync error:', error);
     });
+
+  if (updates.status && updatedTargetApp) {
+    dispatchStatusUpdateEmail(updatedTargetApp);
+  }
 
   return updated;
 }
@@ -758,17 +903,21 @@ export interface GeneratedEmails {
 }
 
 export function generateNotificationEmails(app: SubmittedApplication): GeneratedEmails {
+  const status = (app.status || '').trim();
   const isInterviewEmail =
-    app.status === 'Approved for Interview' ||
-    app.status === 'Interview Scheduled' ||
-    app.status === 'Interview Confirmed' ||
-    app.status === 'Rescheduled';
+    status === 'Approved for Interview' ||
+    status === 'Interview Scheduled' ||
+    status === 'Interview Confirmed' ||
+    status === 'Rescheduled';
+
+  const isFullApproval = status === 'Approved' || status === 'Approved for Membership' || status === 'Admitted' || status === 'Accepted';
+  const isRejected = status === 'Rejected';
 
   const baseUrl = getSiteBaseUrl();
   const portalUrl = `${baseUrl}/membership?appRef=${app.id}`;
 
-  const adminSubject = isInterviewEmail
-    ? `Membership Application Update — ${app.fullName} [${app.status}]`
+  const adminSubject = isInterviewEmail || isFullApproval || isRejected
+    ? `Membership Application Update — ${app.fullName} [${status}]`
     : `New Membership Application Received — ${app.fullName}`;
 
   const adminBodyText = `
@@ -795,8 +944,8 @@ ${
 - Attendance Status: ${app.attendanceStatus || 'Pending Confirmation'}
 - Committee Remarks: "${app.adminRemarks || 'None'}"
 - Instructions: "${app.instructions || 'None'}"`
-    : `Reason for Joining RC Makati:
-"${app.message || 'No additional message provided.'}"`
+    : `Reason for Joining / Remarks:
+"${app.adminRemarks || app.message || 'No additional details provided.'}"`
 }
 
 Submission Timestamp: ${app.submittedAt}
@@ -812,12 +961,77 @@ MRCFI Building, 8001 Camia St., Guadalupe Viejo, Makati City
 Phone: (632) 8997863 to 65
 `.trim();
 
-  const applicantSubject = isInterviewEmail
-    ? `Rotary Club of Makati — Membership Interview Invitation (${app.fullName})`
-    : `Thank You for Applying to the Rotary Club of Makati`;
+  let applicantSubject = '';
+  let applicantBodyText = '';
+  let headerTitle = '';
+  let ctaLabel = 'View Application Portal';
+  let ctaUrl = portalUrl;
 
-  const applicantBodyText = isInterviewEmail
-    ? `
+  if (isFullApproval) {
+    applicantSubject = `Rotary Club of Makati — Membership Application Approved! 🎉`;
+    headerTitle = 'MEMBERSHIP APPLICATION APPROVED';
+    ctaLabel = 'Access Approved Member Sign-Up';
+    ctaUrl = `${baseUrl}`;
+    applicantBodyText = `
+Dear ${app.fullName},
+
+Congratulations! The Membership Committee of the Rotary Club of Makati is delighted to inform you that your membership application has been APPROVED!
+
+ACCOUNT CREATION & SIGN-UP INSTRUCTIONS:
+--------------------------------------------------
+You are now eligible to complete your account registration on our member portal:
+
+1. Visit our homepage: ${baseUrl}
+2. Open the Sign In / Sign Up modal and select "Approved Sign Up"
+3. Enter your registered email address: ${app.email}
+4. You will receive a 6-digit One-Time Passcode (OTP) via email to verify your email.
+5. Set your permanent password to complete your registration!
+
+APPLICATION SUMMARY:
+• Reference ID: ${app.id}
+• Business Classification: ${app.classification || 'N/A'}
+• Company: ${app.company || 'N/A'}
+• Status: Approved
+
+We look forward to welcoming you at our regular luncheon meetings (Tuesdays, 12:00 PM at The Manila Peninsula) and club projects!
+
+Yours in Rotary Service,
+
+Keith Balete & Membership Committee
+Rotary Club of Makati, Inc.
+"Service Above Self"
+rotaryclubmakati.org
+`.trim();
+  } else if (isRejected) {
+    applicantSubject = `Rotary Club of Makati — Membership Application Status Update`;
+    headerTitle = 'MEMBERSHIP APPLICATION STATUS UPDATE';
+    ctaLabel = 'View Application Portal';
+    ctaUrl = portalUrl;
+    applicantBodyText = `
+Dear ${app.fullName},
+
+Thank you for your interest in joining the Rotary Club of Makati and taking the time to submit your membership application.
+
+After careful review by our Membership Committee, we regret to inform you that we are unable to approve your application at this time due to classification capacity or review guidelines.
+
+COMMITTEE REMARKS:
+"${app.adminRemarks || 'Application not approved at this stage.'}"
+
+We sincerely appreciate your interest in Rotary Service Above Self and wish you continued success in your professional and community endeavors.
+
+Yours in Rotary Service,
+
+Membership Committee & Secretariat
+Rotary Club of Makati, Inc.
+"Service Above Self"
+rotaryclubmakati.org
+`.trim();
+  } else if (isInterviewEmail) {
+    applicantSubject = `Rotary Club of Makati — Membership Interview Invitation (${app.fullName})`;
+    headerTitle = 'MEMBERSHIP QUALIFICATION INTERVIEW INVITATION';
+    ctaLabel = 'Access Interview & Portal';
+    ctaUrl = portalUrl;
+    applicantBodyText = `
 Dear ${app.fullName},
 
 Congratulations! The Membership Committee of the Rotary Club of Makati is pleased to invite you for your Membership Qualification Interview.
@@ -855,8 +1069,14 @@ Membership Committee & Secretariat
 Rotary Club of Makati, Inc.
 "Service Above Self"
 rotaryclubmakati.org
-`.trim()
-    : `
+`.trim();
+  } else {
+    // Default Pending Review / Acknowledgement
+    applicantSubject = `Thank You for Applying to the Rotary Club of Makati`;
+    headerTitle = 'MEMBERSHIP APPLICATION RECEIVED';
+    ctaLabel = 'View Application Portal';
+    ctaUrl = portalUrl;
+    applicantBodyText = `
 Dear ${app.fullName},
 
 Thank you for submitting your application to join the Rotary Club of Makati — The Mother Club of Makati (District 3830).
@@ -868,7 +1088,7 @@ WHAT HAPPENS NEXT:
 2. Guest Meeting Invitation: You are warmly invited to attend our regular weekly luncheon meeting as our guest.
    - When: Every Tuesday, 12:00 PM – 2:00 PM
    - Where: The Conservatory, The Manila Peninsula, Ayala Ave., Makati City
-3. Member Interview: A committee member will reach out via email (${app.email}) or phone (${app.phone}) to answer any questions and coordinate your guest attendance.
+3. Member Interview: A committee member will reach out via email (${app.email}) or phone (${app.phone}) to answer any questions.
 4. Access Your Portal: You can check your status anytime at ${portalUrl}
 
 If you have urgent inquiries, feel free to reply to this email or contact our Secretariat at (632) 8997863.
@@ -880,8 +1100,14 @@ Rotary Club of Makati, Inc.
 "Service Above Self"
 rotaryclubmakati.org
 `.trim();
+  }
 
-  const buildHtmlContainer = (headerTitle: string, mainContentText: string, ctaLink: string, ctaButtonLabel: string) => {
+  const buildHtmlContainer = (
+    hdrTitle: string,
+    mainContentText: string,
+    ctaLink: string,
+    ctaButtonLabel: string
+  ) => {
     return `
       <div style="font-family: Arial, 'Helvetica Neue', sans-serif; max-width: 600px; margin: 0 auto; background-color: #f8fafc; padding: 24px; border-radius: 12px; color: #1e293b;">
         <div style="background-color: #002B66; padding: 24px; border-radius: 10px 10px 0 0; text-align: center;">
@@ -889,7 +1115,7 @@ rotaryclubmakati.org
           <p style="color: #ffffff; margin: 6px 0 0 0; font-size: 11px; font-weight: bold; letter-spacing: 1.5px; text-transform: uppercase;">Service Above Self • District 3830</p>
         </div>
         <div style="background-color: #ffffff; padding: 28px; border-radius: 0 0 10px 10px; border: 1px solid #e2e8f0; border-top: none;">
-          <h3 style="color: #002B66; margin-top: 0; font-size: 18px; border-b: 2px solid #F7A81B; pb: 8px;">${headerTitle}</h3>
+          <h3 style="color: #002B66; margin-top: 0; font-size: 18px; border-b: 2px solid #F7A81B; pb: 8px;">${hdrTitle}</h3>
           <div style="font-size: 14px; line-height: 1.65; color: #334155; white-space: pre-wrap; margin-top: 16px;">${mainContentText}</div>
           
           <div style="margin-top: 32px; text-align: center; background-color: #f1f5f9; padding: 20px; border-radius: 10px; border: 1px solid #cbd5e1;">
@@ -923,12 +1149,7 @@ rotaryclubmakati.org
       from: 'secretariat@rotaryclubmakati.org',
       subject: applicantSubject,
       bodyText: applicantBodyText,
-      bodyHtml: buildHtmlContainer(
-        applicantSubject,
-        applicantBodyText,
-        portalUrl,
-        isInterviewEmail ? 'Access Interview & Application Portal' : 'View Application Portal'
-      ),
+      bodyHtml: buildHtmlContainer(headerTitle, applicantBodyText, ctaUrl, ctaLabel),
     },
   };
 }

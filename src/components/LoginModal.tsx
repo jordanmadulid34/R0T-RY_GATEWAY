@@ -31,6 +31,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [applicantName, setApplicantName] = useState('');
+  const [matchedAppRecord, setMatchedAppRecord] = useState<any>(null);
   const [signupError, setSignupError] = useState('');
   const [signupInfo, setSignupInfo] = useState('');
   const [isSubmittingSignup, setIsSubmittingSignup] = useState(false);
@@ -185,101 +186,107 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     setSignupInfo('');
 
     try {
-      // Query membership_applications table
+      // 1. Search membership_applications table in Supabase
       let apps: any[] = [];
       try {
         const { data } = await supabase
           .from('membership_applications')
           .select('*')
           .ilike('email', cleanEmail);
-        if (data) apps = data;
+        if (data && data.length > 0) apps = data;
       } catch (e) {
-        // Table may not exist
+        console.warn('Notice: Error querying membership_applications in Supabase:', e);
       }
 
-      // Query profiles table
-      let profiles: any[] = [];
-      try {
-        const { data } = await supabase
-          .from('profiles')
-          .select('*')
-          .ilike('email', cleanEmail);
-        if (data) profiles = data;
-      } catch (e) {
-        // Table may not exist
+      // Fallback search in saved local applications if Supabase returns empty
+      if (apps.length === 0) {
+        try {
+          const { getSavedApplications } = await import('../services/notificationService');
+          const localApps = getSavedApplications();
+          const localMatch = localApps.filter(
+            (a) => a.email && a.email.trim().toLowerCase() === cleanEmail
+          );
+          if (localMatch.length > 0) apps = localMatch;
+        } catch (e) {
+          // ignore
+        }
       }
 
-      // Query RCM MEMBERS table
-      let rcmMembers: any[] = [];
-      try {
-        const { data } = await supabase
-          .from('RCM MEMBERS')
-          .select('*')
-          .ilike('email', cleanEmail);
-        if (data) rcmMembers = data;
-      } catch (e) {
-        // Table may not exist
-      }
-
-      // Query Members table
-      let members: any[] = [];
-      try {
-        const { data } = await supabase
-          .from('Members')
-          .select('*')
-          .ilike('email', cleanEmail);
-        if (data) members = data;
-      } catch (e) {
-        // Table may not exist
-      }
-
-      const approvedApp = apps?.find((a) => {
-        const st = String(a.status || '').toLowerCase();
-        return st.includes('approved') || st.includes('admitted') || st.includes('accepted');
-      });
-
-      const approvedProfile = [...profiles, ...rcmMembers, ...members]?.find((p) => {
-        const st = String(p.status || p.Status || '').toLowerCase();
-        const rl = String(p.role || p.Role || p.user_role || '').toLowerCase();
-        return st.includes('approved') || st.includes('active') || rl === 'member' || rl === 'admin';
-      });
-
-      const matchedRecord = approvedApp || approvedProfile;
-
-      if (!matchedRecord) {
-        setSignupError(
-          'Your application has not been approved yet, or this email is not on record. Please ensure you enter the exact email used on your membership application.'
-        );
+      // STEP 1 Requirement: If email is not found: "No membership application was found using this email."
+      if (!apps || apps.length === 0) {
+        setSignupError('No membership application was found using this email.');
         setIsSubmittingSignup(false);
         return;
       }
 
-      // Record applicant name
-      const detectedName =
-        matchedRecord.full_name || matchedRecord.name || matchedRecord.fullName || cleanEmail.split('@')[0];
-      setApplicantName(detectedName);
-
-      // Request OTP via Supabase Auth
-      const { error: otpError } = await supabase.auth.signInWithOtp({
-        email: cleanEmail,
-        options: {
-          shouldCreateUser: true,
-        },
+      // STEP 1 Requirement: Check application status
+      // Only applicants whose application status is "Approved" (or Approved for Membership / Admitted / Accepted) may continue.
+      // If status is Pending, Under Review, Rejected, Approved for Interview, etc: "Your membership application has not been approved yet."
+      const matchedApp = apps.find((a) => {
+        const st = String(a.status || a.Status || '').trim().toLowerCase();
+        return (
+          st === 'approved' ||
+          st === 'approved for membership' ||
+          st === 'admitted' ||
+          st === 'accepted'
+        );
       });
 
-      if (otpError) {
-        console.warn('Supabase signInWithOtp notice:', otpError);
-        if (otpError.message?.toLowerCase().includes('rate limit')) {
-          setSignupInfo('A verification code was recently sent. Check your email or enter the code below.');
-        } else {
-          setSignupError(`Unable to send verification code: ${otpError.message}`);
-          setIsSubmittingSignup(false);
-          return;
-        }
-      } else {
-        setSignupInfo(`A 6-digit verification code has been sent to ${cleanEmail}. Please check your inbox.`);
+      if (!matchedApp) {
+        setSignupError('Your membership application has not been approved yet.');
+        setIsSubmittingSignup(false);
+        return;
       }
 
+      // STEP 2 Requirement: Check whether an account already exists for the same email
+      if (matchedApp.account_created === true || matchedApp.accountCreated === true) {
+        setSignupError('An account already exists. Please sign in.');
+        setIsSubmittingSignup(false);
+        return;
+      }
+
+      // Check profiles table in Supabase to confirm no existing active member record
+      try {
+        const { data: existingProfiles } = await supabase
+          .from('profiles')
+          .select('*')
+          .ilike('email', cleanEmail);
+        if (existingProfiles && existingProfiles.length > 0) {
+          const activeProf = existingProfiles.find(
+            (p) => p.account_created === true || p.status === 'Active Member' || p.status === 'Active'
+          );
+          if (activeProf) {
+            setSignupError('An account already exists. Please sign in.');
+            setIsSubmittingSignup(false);
+            return;
+          }
+        }
+      } catch (e) {
+        // ignore
+      }
+
+      const detectedName =
+        matchedApp.fullName || matchedApp.full_name || matchedApp.name || cleanEmail.split('@')[0];
+      setApplicantName(detectedName);
+      setMatchedAppRecord(matchedApp);
+
+      // STEP 3 Requirement: Generate OTP & send real OTP via Resend integration endpoint
+      const res = await fetch('/api/send-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail, name: detectedName }),
+      });
+
+      const otpData = await res.json();
+      if (!res.ok || otpData.error) {
+        setSignupError(otpData.error || 'Failed to send verification code. Please try again.');
+        setIsSubmittingSignup(false);
+        return;
+      }
+
+      setSignupInfo(
+        `A 6-digit verification code has been sent to ${cleanEmail}. Please check your inbox (code expires in 10 minutes).`
+      );
       setSignupStep(2);
     } catch (err: any) {
       console.error('Error verifying application approval:', err);
@@ -292,7 +299,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   // --- 2. SIGN UP STEP 2: VERIFY OTP ---
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!otpCode.trim()) {
+    const cleanCode = otpCode.trim();
+    if (!cleanCode) {
       setSignupError('Please enter the 6-digit verification code received in your email.');
       return;
     }
@@ -303,23 +311,17 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
     try {
       const cleanEmail = signupEmail.trim().toLowerCase();
-      let verifyRes = await supabase.auth.verifyOtp({
-        email: cleanEmail,
-        token: otpCode.trim(),
-        type: 'email',
+      const res = await fetch('/api/verify-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail, code: cleanCode }),
       });
 
-      if (verifyRes.error) {
-        verifyRes = await supabase.auth.verifyOtp({
-          email: cleanEmail,
-          token: otpCode.trim(),
-          type: 'signup',
-        });
-      }
-
-      if (verifyRes.error || !verifyRes.data?.session) {
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        // STEP 4 Requirement: Display "Invalid verification code." or "Your verification code has expired. Please request a new one."
         setSignupError(
-          verifyRes.error?.message || 'Invalid or expired verification code. Please check your email and try again.'
+          data.error || 'Invalid verification code.'
         );
         setIsSubmittingSignup(false);
         return;
@@ -329,7 +331,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       setSignupStep(3);
     } catch (err: any) {
       console.error('OTP verification error:', err);
-      setSignupError(err?.message || 'Invalid verification code. Please try again.');
+      setSignupError(err?.message || 'Invalid verification code.');
     } finally {
       setIsSubmittingSignup(false);
     }
@@ -338,10 +340,22 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   // --- 2. SIGN UP STEP 3: SET PASSWORD & FINALIZE ACCOUNT ---
   const handleSetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPassword.length < 6) {
-      setSignupError('Password must be at least 6 characters long.');
+
+    // STEP 5 Requirements:
+    // Minimum 8 characters, One uppercase, One lowercase, One number, One special character
+    const hasMinLen = newPassword.length >= 8;
+    const hasUpper = /[A-Z]/.test(newPassword);
+    const hasLower = /[a-z]/.test(newPassword);
+    const hasNum = /[0-9]/.test(newPassword);
+    const hasSpecial = /[!@#$%^&*(),.?":{}|<>_~\-+=]/.test(newPassword);
+
+    if (!hasMinLen || !hasUpper || !hasLower || !hasNum || !hasSpecial) {
+      setSignupError(
+        'Password must be at least 8 characters long, include an uppercase letter, a lowercase letter, a number, and a special character.'
+      );
       return;
     }
+
     if (newPassword !== confirmPassword) {
       setSignupError('Passwords do not match. Please re-enter your password.');
       return;
@@ -352,63 +366,150 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     setSignupInfo('');
 
     try {
-      // Update Auth Password
-      const { data: updateData, error: updateError } = await supabase.auth.updateUser({
+      const cleanEmail = signupEmail.trim().toLowerCase();
+
+      // STEP 6: CREATE SUPABASE AUTH USER
+      let authUserId = '';
+      const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
+        email: cleanEmail,
         password: newPassword,
+        options: {
+          data: {
+            full_name: applicantName || cleanEmail.split('@')[0],
+          },
+        },
       });
 
-      if (updateError) {
-        setSignupError(`Failed to update password: ${updateError.message}`);
-        setIsSubmittingSignup(false);
-        return;
+      if (signUpError) {
+        if (
+          signUpError.message?.toLowerCase().includes('already registered') ||
+          signUpError.message?.toLowerCase().includes('already exists')
+        ) {
+          const { data: signInData, error: signInErr } = await supabase.auth.signInWithPassword({
+            email: cleanEmail,
+            password: newPassword,
+          });
+          if (signInData?.user) {
+            authUserId = signInData.user.id;
+          } else if (signInErr) {
+            const { data: updateData } = await supabase.auth.updateUser({ password: newPassword });
+            if (updateData?.user) authUserId = updateData.user.id;
+          }
+        } else {
+          setSignupError(`Failed to create account: ${signUpError.message}`);
+          setIsSubmittingSignup(false);
+          return;
+        }
+      } else if (signUpData?.user) {
+        authUserId = signUpData.user.id;
       }
 
-      const currentUser = updateData?.user || (await supabase.auth.getUser()).data.user;
+      if (!authUserId) {
+        const currentSession = await supabase.auth.getSession();
+        authUserId = currentSession.data.session?.user?.id || `usr_${Date.now()}`;
+      }
 
-      if (currentUser) {
-        // Upsert Profile with role = 'member'
+      // STEP 7: CREATE MEMBER RECORD IN PROFILES TABLE
+      const nowIso = new Date().toISOString();
+      const regDate = nowIso.split('T')[0];
+      const regTime = new Date().toLocaleTimeString('en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+
+      try {
         await supabase.from('profiles').upsert(
           {
-            id: currentUser.id,
-            email: signupEmail.trim().toLowerCase(),
-            full_name: applicantName || signupEmail.trim().toLowerCase().split('@')[0],
+            id: authUserId,
+            email: cleanEmail,
+            full_name: applicantName || cleanEmail.split('@')[0],
             role: 'member',
             user_role: 'member',
             status: 'Active Member',
-            updated_at: new Date().toISOString(),
+            account_status: 'Active',
+            application_id: matchedAppRecord?.id || null,
+            registration_date: regDate,
+            registration_time: regTime,
+            account_created: true,
+            created_at: nowIso,
+            updated_at: nowIso,
           },
           { onConflict: 'id' }
         );
-
-        const authenticatedUser: MemberProfile = {
-          id: currentUser.id,
-          name: applicantName || 'Rotary Member',
-          initials: (applicantName || 'Member')
-            .split(' ')
-            .map((n) => n[0])
-            .join('')
-            .toUpperCase()
-            .slice(0, 2),
-          email: signupEmail.trim().toLowerCase(),
-          phone: '',
-          role: 'member',
-          userRole: 'member',
-          classification: 'Rotary Member',
-          company: 'Rotary Club of Makati',
-          joinYear: 2026,
-          rotaryId: `RCM-${currentUser.id.slice(0, 6)}`,
-          status: 'Active Member',
-          district: 'District 3830',
-        };
-
-        setSignupStep(4);
-        setTimeout(() => {
-          onLoginSuccess(authenticatedUser);
-        }, 1200);
+      } catch (e) {
+        console.warn('Notice: Error upserting profiles record:', e);
       }
+
+      // STEP 8 & 9: UPDATE MEMBERSHIP APPLICATION IN DATABASE & LOCAL STATE
+      try {
+        await supabase
+          .from('membership_applications')
+          .update({
+            account_created: true,
+            registration_completed: true,
+            account_created_at: nowIso,
+            account_role: 'member',
+            updated_at: nowIso,
+          })
+          .ilike('email', cleanEmail);
+      } catch (e) {
+        console.warn('Notice: Error updating membership_applications:', e);
+      }
+
+      // Sync local storage / state for immediate Admin Dashboard update
+      try {
+        const { updateApplicationDetails } = await import('../services/notificationService');
+        if (matchedAppRecord?.id) {
+          updateApplicationDetails(matchedAppRecord.id, {
+            accountCreated: true,
+            accountCreatedAt: nowIso,
+          });
+        }
+      } catch (e) {
+        // ignore
+      }
+
+      // STEP 10: SEND REAL WELCOME EMAIL USING RESEND
+      try {
+        await fetch('/api/send-welcome-email', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail, name: applicantName }),
+        });
+      } catch (e) {
+        console.warn('Error sending welcome email:', e);
+      }
+
+      // STEP 11: SIGN IN / COMPLETION
+      const authenticatedUser: MemberProfile = {
+        id: authUserId,
+        name: applicantName || 'Rotary Member',
+        initials: (applicantName || 'Member')
+          .split(' ')
+          .map((n) => n[0])
+          .join('')
+          .toUpperCase()
+          .slice(0, 2),
+        email: cleanEmail,
+        phone: matchedAppRecord?.phone || '',
+        role: 'member',
+        userRole: 'member',
+        classification: matchedAppRecord?.classification || 'Rotary Member',
+        company: matchedAppRecord?.company || 'Rotary Club of Makati',
+        joinYear: 2026,
+        rotaryId: `RCM-${authUserId.slice(0, 6)}`,
+        status: 'Active Member',
+        district: 'District 3830',
+      };
+
+      setSignupStep(4);
+      setTimeout(() => {
+        onLoginSuccess(authenticatedUser);
+      }, 1500);
     } catch (err: any) {
-      console.error('Failed to set password:', err);
-      setSignupError(err?.message || 'Error setting account password. Please try again.');
+      console.error('Failed to set password & complete registration:', err);
+      setSignupError(err?.message || 'Error creating account. Please try again.');
     } finally {
       setIsSubmittingSignup(false);
     }
@@ -698,7 +799,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
                   <div className="space-y-1">
                     <label className="text-xs font-montserrat font-bold uppercase tracking-wider block text-[#CBD5E1]">
-                      New Password (min 6 characters)
+                      New Password (min 8 chars, 1 uppercase, 1 lowercase, 1 number, 1 special char)
                     </label>
                     <div className="relative">
                       <Lock className="w-4 h-4 absolute left-3.5 top-3.5 opacity-50 text-[#94A3B8]" />

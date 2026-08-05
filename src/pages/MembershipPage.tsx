@@ -803,6 +803,7 @@ export const MembershipPage: React.FC<MembershipPageProps> = ({
                       <th className="p-4">Classification & Company</th>
                       <th className="p-4">Notification Status</th>
                       <th className="p-4">Review Status</th>
+                      <th className="p-4">Account Status</th>
                       <th className="p-4 text-right">Actions</th>
                     </tr>
                   </thead>
@@ -864,6 +865,36 @@ export const MembershipPage: React.FC<MembershipPageProps> = ({
                               <span className="text-[10px] text-[#F7A81B] font-mono block mt-1">
                                 {app.interviewWeek}
                               </span>
+                            )}
+                          </td>
+                          <td className="p-4">
+                            {app.accountCreated ? (
+                              <div className="space-y-1">
+                                <span className="inline-flex items-center space-x-1 text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/30 font-bold uppercase">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>Account Created</span>
+                                </span>
+                                {app.accountCreatedAt && (
+                                  <span className="text-[10px] opacity-70 block font-mono">
+                                    {new Date(app.accountCreatedAt).toLocaleDateString('en-US', {
+                                      month: 'short',
+                                      day: 'numeric',
+                                      year: 'numeric',
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="space-y-1">
+                                <span className="inline-flex items-center space-x-1 text-[10px] font-mono text-amber-300 bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/30 font-bold uppercase">
+                                  <span>⏳ Awaiting Sign-Up</span>
+                                </span>
+                                <span className="text-[10px] opacity-60 block">
+                                  Not yet registered
+                                </span>
+                              </div>
                             )}
                           </td>
                           <td className="p-4 text-right">

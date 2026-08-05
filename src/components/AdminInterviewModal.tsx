@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   Calendar,
@@ -75,6 +75,23 @@ export const AdminInterviewModal: React.FC<AdminInterviewModalProps> = ({
   const [activeTab, setActiveTab] = useState<'schedule' | 'history' | 'rejection'>('schedule');
   const [isSuccessAlert, setIsSuccessAlert] = useState<boolean>(false);
   const [alertMessage, setAlertMessage] = useState<string>('');
+
+  useEffect(() => {
+    if (application) {
+      setInterviewType(application.interviewType || 'Face-to-Face');
+      setInterviewDate(application.interviewDate || new Date(Date.now() + 5 * 86400000).toISOString().split('T')[0]);
+      setInterviewTime(application.interviewTime || '14:00');
+      setVenue(application.venue || 'Secretariat Boardroom, MRCFI Building, 8001 Camia St., Guadalupe Viejo, Makati City');
+      setMeetingLink(application.meetingLink || 'https://zoom.us/j/89978631234?pwd=RCM');
+      setMeetingId(application.meetingId || '899 7863 1234');
+      setMeetingPasscode(application.meetingPasscode || 'RCM2026');
+      setAdminRemarks(application.adminRemarks || '');
+      setInstructions(
+        application.instructions ||
+          'Please arrive 10 minutes prior to scheduled time. Dress code: Business Formal / Corporate. Bring 2 valid government IDs.'
+      );
+    }
+  }, [application?.id, isOpen]);
 
   // Auto calculate dynamic interview week string based on interviewDate or current server date
   const computedInterviewWeek = calculateInterviewWeek(interviewDate);
@@ -291,6 +308,24 @@ export const AdminInterviewModal: React.FC<AdminInterviewModalProps> = ({
                   Quick Approval Actions:
                 </span>
                 <div className="flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const confirmFull = window.confirm(`Approve ${application.fullName} for full membership?\n\nThis will set status to "Approved" and send an email with sign-up instructions.`);
+                      if (!confirmFull) return;
+                      onUpdateApplication(application.id, {
+                        status: 'Approved',
+                        approvalDate: new Date().toISOString(),
+                        approvedBy: 'Pres. Eduardo Francisco (Admin)',
+                      });
+                      triggerSuccessAlert('Application APPROVED! Email notification with account creation instructions dispatched.');
+                    }}
+                    className="bg-emerald-700 hover:bg-emerald-600 text-white font-montserrat font-bold text-xs uppercase px-4 py-2.5 rounded-xl shadow-md transition-all cursor-pointer flex items-center space-x-1.5"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Approve (Enable Sign-Up)</span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={handleApprove}
