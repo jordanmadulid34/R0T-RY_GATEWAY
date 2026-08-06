@@ -32,6 +32,7 @@ import {
   Lock,
   Search,
   Filter,
+  ChevronDown,
   Calendar,
   Mail,
   Send,
@@ -69,7 +70,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [selectedNotificationApp, setSelectedNotificationApp] = useState<SubmittedApplication | null>(null);
   const [isNotificationModalOpen, setIsNotificationModalOpen] = useState(false);
   const [appSearch, setAppSearch] = useState('');
-  const [appStatusFilter, setAppStatusFilter] = useState<'ALL' | 'Pending Review' | 'Approved for Interview' | 'Interview Scheduled' | 'Rejected' | 'Account Created' | 'Awaiting Sign-Up'>('ALL');
+  const [appStatusFilter, setAppStatusFilter] = useState<'ALL' | 'Pending Review' | 'Pending' | 'Approved' | 'Approved for Interview' | 'Interview Scheduled' | 'Rejected' | 'Account Created' | 'Awaiting Sign-Up'>('ALL');
 
   const loadApplications = async () => {
     try {
@@ -387,8 +388,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     placeholder="Search name, classification, ID..."
                     value={appSearch}
                     onChange={(e) => setAppSearch(e.target.value)}
-                    className="pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs w-56 text-slate-900"
+                    className="pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs w-52 text-slate-900"
                   />
+                </div>
+
+                {/* Status Filter Dropdown */}
+                <div className="relative flex items-center">
+                  <Filter className="w-3.5 h-3.5 absolute left-3 text-slate-400 pointer-events-none" />
+                  <select
+                    value={appStatusFilter}
+                    onChange={(e) => setAppStatusFilter(e.target.value as any)}
+                    className="pl-8 pr-7 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 shadow-sm focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer appearance-none"
+                    aria-label="Filter applicants by status"
+                  >
+                    <option value="ALL">All Statuses ({applications.length})</option>
+                    <option value="Pending Review">⏳ Pending ({pendingApps.length})</option>
+                    <option value="Approved">🎉 Approved ({applications.filter(a => a.status === 'Approved' || a.status === 'Approved for Interview' || a.status === 'Interview Scheduled' || a.status === 'Interview Confirmed').length})</option>
+                    <option value="Rejected">❌ Rejected ({applications.filter(a => a.status === 'Rejected').length})</option>
+                    <option value="Approved for Interview">🎯 Approved for Interview ({applications.filter(a => a.status === 'Approved for Interview').length})</option>
+                    <option value="Interview Scheduled">📅 Interview Scheduled ({applications.filter(a => a.status === 'Interview Scheduled' || a.status === 'Interview Confirmed').length})</option>
+                    <option value="Account Created">✅ Account Created ({applications.filter(a => a.accountCreated).length})</option>
+                    <option value="Awaiting Sign-Up">⏳ Awaiting Sign-Up ({applications.filter(a => !a.accountCreated).length})</option>
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 absolute right-2.5 text-slate-400 pointer-events-none" />
                 </div>
 
                 {/* Manual Refresh Button */}
@@ -408,12 +430,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <span className="font-bold text-slate-500 text-[11px] uppercase shrink-0 mr-1">Filter Status:</span>
               {[
                 { id: 'ALL', label: 'All Applications', count: applications.length },
-                { id: 'Pending Review', label: 'Pending Review', count: pendingApps.length, highlight: true },
-                { id: 'Approved for Interview', label: 'Approved for Interview', count: applications.filter(a => a.status === 'Approved for Interview').length },
-                { id: 'Interview Scheduled', label: 'Interview Scheduled', count: applications.filter(a => a.status === 'Interview Scheduled' || a.status === 'Interview Confirmed').length },
+                { id: 'Pending Review', label: '⏳ Pending', count: pendingApps.length, highlight: true },
+                { id: 'Approved', label: '🎉 Approved', count: applications.filter(a => a.status === 'Approved' || a.status === 'Approved for Interview' || a.status === 'Interview Scheduled' || a.status === 'Interview Confirmed').length },
+                { id: 'Rejected', label: '❌ Rejected', count: applications.filter(a => a.status === 'Rejected').length },
+                { id: 'Approved for Interview', label: '🎯 Approved for Interview', count: applications.filter(a => a.status === 'Approved for Interview').length },
+                { id: 'Interview Scheduled', label: '📅 Interview Scheduled', count: applications.filter(a => a.status === 'Interview Scheduled' || a.status === 'Interview Confirmed').length },
                 { id: 'Account Created', label: '✅ Account Created', count: applications.filter(a => a.accountCreated).length },
                 { id: 'Awaiting Sign-Up', label: '⏳ Awaiting Sign-Up', count: applications.filter(a => !a.accountCreated).length },
-                { id: 'Rejected', label: 'Rejected / Archived', count: applications.filter(a => a.status === 'Rejected').length },
               ].map((f) => {
                 const isSel = appStatusFilter === f.id;
                 return (
@@ -457,7 +480,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   {applications
                     .filter((a) => {
                       if (appStatusFilter !== 'ALL') {
-                        if (appStatusFilter === 'Interview Scheduled') {
+                        if (appStatusFilter === 'Pending Review' || appStatusFilter === 'Pending') {
+                          if (a.status !== 'Pending Review') return false;
+                        } else if (appStatusFilter === 'Approved') {
+                          if (
+                            a.status !== 'Approved' &&
+                            a.status !== 'Approved for Interview' &&
+                            a.status !== 'Interview Scheduled' &&
+                            a.status !== 'Interview Confirmed'
+                          )
+                            return false;
+                        } else if (appStatusFilter === 'Rejected') {
+                          if (a.status !== 'Rejected') return false;
+                        } else if (appStatusFilter === 'Interview Scheduled') {
                           if (a.status !== 'Interview Scheduled' && a.status !== 'Interview Confirmed') return false;
                         } else if (appStatusFilter === 'Account Created') {
                           if (!a.accountCreated) return false;
