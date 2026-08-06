@@ -97,10 +97,10 @@ export async function fetchApplicationsFromSupabase(): Promise<SubmittedApplicat
     let { data, error } = await supabase
       .from('membership_applications')
       .select('*')
-      .order('created_at', { ascending: false });
+      .order('submitted_at', { ascending: false });
 
     if (error) {
-      console.warn('First fetch attempt with order(created_at) failed, retrying without order:', error.message);
+      console.warn('Fetch with order(submitted_at) warning, retrying without order:', error.message);
       const retry = await supabase.from('membership_applications').select('*');
       data = retry.data;
       error = retry.error;
@@ -113,23 +113,6 @@ export async function fetchApplicationsFromSupabase(): Promise<SubmittedApplicat
     }
   } catch (err) {
     console.error('Failed to fetch applications from Supabase:', err);
-  }
-
-  // Cross-reference live Supabase profiles table to check user account sign-ups
-  const profilesMap = new Map<string, any>();
-  try {
-    const { data: profileData } = await supabase
-      .from('profiles')
-      .select('id, email, role, user_role, status, created_at, updated_at');
-    if (profileData && profileData.length > 0) {
-      profileData.forEach((p) => {
-        if (p.email) {
-          profilesMap.set(p.email.trim().toLowerCase(), p);
-        }
-      });
-    }
-  } catch (err) {
-    console.warn('Unable to query profiles table directly during fetch:', err);
   }
 
   // Merge DB applications with local storage cache to ensure zero loss
@@ -147,24 +130,11 @@ export async function fetchApplicationsFromSupabase(): Promise<SubmittedApplicat
   });
 
   const allApps = Array.from(mergedMap.values()).map((app) => {
-    const cleanEmail = (app.email || '').trim().toLowerCase();
-    const profile = profilesMap.get(cleanEmail);
-
-    const isCreated =
-      Boolean(app.accountCreated) ||
-      Boolean(
-        profile &&
-          (String(profile.role || '').toLowerCase() === 'member' ||
-            String(profile.user_role || '').toLowerCase() === 'member' ||
-            String(profile.status || '').toLowerCase().includes('active') ||
-            profile.updated_at)
-      );
-
     return {
       ...app,
-      accountCreated: isCreated,
-      accountCreatedAt: profile?.updated_at || profile?.created_at || app.accountCreatedAt || app.updatedAt,
-      accountRole: profile?.role || profile?.user_role || app.accountRole || (isCreated ? 'member' : undefined),
+      accountCreated: Boolean(app.accountCreated),
+      accountCreatedAt: app.accountCreatedAt || app.updatedAt,
+      accountRole: app.accountRole || (app.accountCreated ? 'member' : undefined),
     };
   });
 
@@ -179,13 +149,48 @@ export async function fetchSingleApplicationFromSupabase(query: string): Promise
   if (!clean) return null;
 
   try {
-    const { data, error } = await supabase
+    // 1. Try exact or case-insensitive match on ID
+    const { data: exactId, error: err1 } = await supabase
       .from('membership_applications')
       .select('*')
-      .or(`id.eq.${clean},id.ilike.%${clean}%,email.ilike.${clean}`);
+      .ilike('id', clean)
+      .maybeSingle();
 
-    if (!error && data && data.length > 0) {
-      return mapDbToApplication(data[0]);
+    if (!err1 && exactId) {
+      return mapDbToApplication(exactId);
+    }
+
+    // 2. Try exact or case-insensitive match on Email
+    const { data: exactEmail, error: err2 } = await supabase
+      .from('membership_applications')
+      .select('*')
+      .ilike('email', clean)
+      .maybeSingle();
+
+    if (!err2 && exactEmail) {
+      return mapDbToApplication(exactEmail);
+    }
+
+    // 3. Try partial match on ID
+    const { data: partialId, error: err3 } = await supabase
+      .from('membership_applications')
+      .select('*')
+      .ilike('id', `%${clean}%`)
+      .limit(1);
+
+    if (!err3 && partialId && partialId.length > 0) {
+      return mapDbToApplication(partialId[0]);
+    }
+
+    // 4. Try partial match on Full Name
+    const { data: partialName, error: err4 } = await supabase
+      .from('membership_applications')
+      .select('*')
+      .ilike('full_name', `%${clean}%`)
+      .limit(1);
+
+    if (!err4 && partialName && partialName.length > 0) {
+      return mapDbToApplication(partialName[0]);
     }
   } catch (err) {
     console.warn('Supabase fetch single application error:', err);
@@ -313,36 +318,6 @@ export async function saveApplicationToSupabase(input: SaveApplicationInput): Pr
       stack: err?.stack,
     });
     authUserId = crypto.randomUUID();
-  }
-
-  // STEP 2: INSERT into profiles table
-  try {
-    const profileRecord: Record<string, any> = {
-      full_name: input.fullName.trim(),
-      email: input.email.trim(),
-      phone: input.phone.trim(),
-      company: input.company.trim(),
-      classification: input.classification.trim(),
-      role: 'Candidate Member',
-      user_role: 'member',
-      created_at: new Date().toISOString(),
-    };
-
-    if (isRealAuthUser && authUserId) {
-      profileRecord.id = authUserId;
-    }
-
-    const { error: profileError } = await supabase
-      .from('profiles')
-      .upsert(profileRecord, { onConflict: 'email' });
-
-    if (profileError) {
-      console.warn('[Supabase Profiles Notice] UPSERT profiles result:', profileError.message);
-    } else {
-      console.log('[Supabase Profiles Success] Profile inserted/updated for:', input.email);
-    }
-  } catch (err: any) {
-    console.warn('[Supabase Profile Step Warning]:', err?.message || err);
   }
 
   // STEP 3: INSERT into membership_applications table

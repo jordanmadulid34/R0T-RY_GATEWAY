@@ -23,71 +23,27 @@ import { ADMIN_DEMO_MEMBER, MemberProfile } from './data/rcmMemberData';
 import { I18nProvider } from './i18n/I18nContext';
 import { supabase } from './lib/supabase';
 
-async function fetchUserProfile(authUser: any): Promise<MemberProfile | null> {
+function fetchUserProfile(authUser: any): MemberProfile | null {
   if (!authUser) return null;
   try {
-    let record: any = null;
-
-    // 1. Try 'profiles' table
-    try {
-      const { data } = await supabase
-        .from('profiles')
-        .select('*')
-        .or(`id.eq.${authUser.id},email.ilike.${authUser.email}`)
-        .maybeSingle();
-      if (data) record = data;
-    } catch (e) {
-      // Ignore if table missing
-    }
-
-    // 2. Try 'RCM MEMBERS' table if not found
-    if (!record) {
-      try {
-        const { data } = await supabase
-          .from('RCM MEMBERS')
-          .select('*')
-          .or(`id.eq.${authUser.id},email.ilike.${authUser.email}`)
-          .maybeSingle();
-        if (data) record = data;
-      } catch (e) {
-        // Ignore if table missing
-      }
-    }
-
-    // 3. Try 'Members' table if not found
-    if (!record) {
-      try {
-        const { data } = await supabase
-          .from('Members')
-          .select('*')
-          .or(`id.eq.${authUser.id},email.ilike.${authUser.email}`)
-          .maybeSingle();
-        if (data) record = data;
-      } catch (e) {
-        // Ignore if table missing
-      }
-    }
+    const meta = authUser.user_metadata || authUser.raw_user_meta_data || {};
+    const appMeta = authUser.app_metadata || {};
 
     const rawRole = String(
-      record?.role ||
-      record?.user_role ||
-      record?.Role ||
-      record?.UserRole ||
-      record?.position ||
-      record?.Position ||
-      authUser.user_metadata?.role ||
-      authUser.app_metadata?.role ||
+      meta.role ||
+      meta.user_role ||
+      meta.Role ||
+      meta.Position ||
+      appMeta.role ||
       ''
     ).toLowerCase().trim();
 
     const isAdmin = rawRole.includes('admin') || rawRole.includes('president') || rawRole === 'admin';
 
     const fullName =
-      record?.full_name ||
-      record?.name ||
-      record?.Name ||
-      record?.fullName ||
-      authUser.user_metadata?.full_name ||
+      meta.full_name ||
+      meta.name ||
+      meta.fullName ||
       authUser.email?.split('@')[0] ||
       'Member';
 
@@ -100,22 +56,22 @@ async function fetchUserProfile(authUser: any): Promise<MemberProfile | null> {
       .slice(0, 2) || 'M';
 
     return {
-      id: record?.id || authUser.id,
+      id: authUser.id,
       name: fullName,
       initials,
-      email: authUser.email || record?.email || record?.Email || '',
-      phone: record?.phone || record?.Phone || '',
-      role: record?.role || record?.Role || (isAdmin ? 'admin' : 'member'),
+      email: authUser.email || meta.email || '',
+      phone: meta.phone || '',
+      role: isAdmin ? 'admin' : (rawRole || 'member'),
       userRole: isAdmin ? 'admin' : 'member',
-      classification: record?.classification || record?.Classification || 'Rotary Member',
-      company: record?.company || record?.Company || 'Rotary Club of Makati',
-      joinYear: record?.join_year || record?.joinYear || 2026,
-      rotaryId: record?.rotary_id || record?.rotaryId || `RCM-${authUser.id.slice(0, 6)}`,
-      status: record?.status || record?.Status || 'Active Member',
+      classification: meta.classification || 'Rotary Member',
+      company: meta.company || 'Rotary Club of Makati',
+      joinYear: meta.join_year || meta.joinYear || 2026,
+      rotaryId: meta.rotary_id || meta.rotaryId || `RCM-${authUser.id.slice(0, 6)}`,
+      status: meta.status || 'Active Member',
       district: 'District 3830',
     };
   } catch (err) {
-    console.error('Error fetching user profile:', err);
+    console.error('Error getting user profile from auth:', err);
     return null;
   }
 }
@@ -206,9 +162,9 @@ function AppContent() {
   const [isRotaBotOpen, setIsRotaBotOpen] = useState<boolean>(false);
 
   useEffect(() => {
-    supabase.auth.getSession().then(async ({ data: { session } }) => {
+    supabase.auth.getSession().then(({ data: { session } }) => {
       if (session?.user) {
-        const userObj = await fetchUserProfile(session.user);
+        const userObj = fetchUserProfile(session.user);
         if (userObj) {
           setCurrentUser(userObj);
           setIsSignedIn(true);
@@ -216,9 +172,9 @@ function AppContent() {
       }
     });
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (session?.user) {
-        const userObj = await fetchUserProfile(session.user);
+        const userObj = fetchUserProfile(session.user);
         if (userObj) {
           setCurrentUser(userObj);
           setIsSignedIn(true);

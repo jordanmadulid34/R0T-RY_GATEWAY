@@ -71,71 +71,25 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       }
 
       const authUser = authData.user;
+      const meta = authUser.user_metadata || authUser.raw_user_meta_data || {};
+      const appMeta = authUser.app_metadata || {};
 
-      // 2. Fetch user profile across 'profiles', 'RCM MEMBERS', and 'Members' tables
-      let userProfile: any = null;
-
-      // 2a. Try 'profiles'
-      try {
-        const { data } = await supabase
-          .from('profiles')
-          .select('*')
-          .or(`id.eq.${authUser.id},email.ilike.${authUser.email}`)
-          .maybeSingle();
-        if (data) userProfile = data;
-      } catch (e) {
-        // Table may not exist
-      }
-
-      // 2b. Try 'RCM MEMBERS'
-      if (!userProfile) {
-        try {
-          const { data } = await supabase
-            .from('RCM MEMBERS')
-            .select('*')
-            .or(`id.eq.${authUser.id},email.ilike.${authUser.email}`)
-            .maybeSingle();
-          if (data) userProfile = data;
-        } catch (e) {
-          // Table may not exist
-        }
-      }
-
-      // 2c. Try 'Members'
-      if (!userProfile) {
-        try {
-          const { data } = await supabase
-            .from('Members')
-            .select('*')
-            .or(`id.eq.${authUser.id},email.ilike.${authUser.email}`)
-            .maybeSingle();
-          if (data) userProfile = data;
-        } catch (e) {
-          // Table may not exist
-        }
-      }
-
-      // 3. Check role across record properties or auth metadata
+      // Check role strictly from auth metadata
       const rawRole = String(
-        userProfile?.role ||
-        userProfile?.user_role ||
-        userProfile?.Role ||
-        userProfile?.UserRole ||
-        userProfile?.position ||
-        userProfile?.Position ||
-        authUser.user_metadata?.role ||
-        authUser.app_metadata?.role ||
+        meta.role ||
+        meta.user_role ||
+        meta.Role ||
+        meta.Position ||
+        appMeta.role ||
         ''
       ).toLowerCase().trim();
 
       const isAdmin = rawRole.includes('admin') || rawRole.includes('president') || rawRole === 'admin';
 
       const fullName =
-        userProfile?.full_name ||
-        userProfile?.name ||
-        userProfile?.Name ||
-        userProfile?.fullName ||
-        authUser.user_metadata?.full_name ||
+        meta.full_name ||
+        meta.name ||
+        meta.fullName ||
         authUser.email?.split('@')[0] ||
         'Member';
 
@@ -148,18 +102,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         .slice(0, 2) || 'M';
 
       const authenticatedUser: MemberProfile = {
-        id: userProfile?.id || authUser.id,
+        id: authUser.id,
         name: fullName,
         initials,
         email: authUser.email || signInEmail.trim(),
-        phone: userProfile?.phone || userProfile?.Phone || '',
-        role: userProfile?.role || userProfile?.Role || (isAdmin ? 'admin' : 'member'),
+        phone: meta.phone || '',
+        role: isAdmin ? 'admin' : (rawRole || 'member'),
         userRole: isAdmin ? 'admin' : 'member',
-        classification: userProfile?.classification || userProfile?.Classification || 'Rotary Member',
-        company: userProfile?.company || userProfile?.Company || 'Rotary Club of Makati',
-        joinYear: userProfile?.join_year || userProfile?.joinYear || 2026,
-        rotaryId: userProfile?.rotary_id || userProfile?.rotaryId || `RCM-${authUser.id.slice(0, 6)}`,
-        status: userProfile?.status || userProfile?.Status || 'Active Member',
+        classification: meta.classification || 'Rotary Member',
+        company: meta.company || 'Rotary Club of Makati',
+        joinYear: meta.join_year || meta.joinYear || 2026,
+        rotaryId: meta.rotary_id || meta.rotaryId || `RCM-${authUser.id.slice(0, 6)}`,
+        status: meta.status || 'Active Member',
         district: 'District 3830',
       };
 
@@ -243,26 +197,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         setSignupError('An account already exists. Please sign in.');
         setIsSubmittingSignup(false);
         return;
-      }
-
-      // Check profiles table in Supabase to confirm no existing active member record
-      try {
-        const { data: existingProfiles } = await supabase
-          .from('profiles')
-          .select('*')
-          .ilike('email', cleanEmail);
-        if (existingProfiles && existingProfiles.length > 0) {
-          const activeProf = existingProfiles.find(
-            (p) => p.account_created === true || p.status === 'Active Member' || p.status === 'Active'
-          );
-          if (activeProf) {
-            setSignupError('An account already exists. Please sign in.');
-            setIsSubmittingSignup(false);
-            return;
-          }
-        }
-      } catch (e) {
-        // ignore
       }
 
       const detectedName =
@@ -417,29 +351,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         minute: '2-digit',
         second: '2-digit',
       });
-
-      try {
-        await supabase.from('profiles').upsert(
-          {
-            id: authUserId,
-            email: cleanEmail,
-            full_name: applicantName || cleanEmail.split('@')[0],
-            role: 'member',
-            user_role: 'member',
-            status: 'Active Member',
-            account_status: 'Active',
-            application_id: matchedAppRecord?.id || null,
-            registration_date: regDate,
-            registration_time: regTime,
-            account_created: true,
-            created_at: nowIso,
-            updated_at: nowIso,
-          },
-          { onConflict: 'id' }
-        );
-      } catch (e) {
-        console.warn('Notice: Error upserting profiles record:', e);
-      }
 
       // STEP 8 & 9: UPDATE MEMBERSHIP APPLICATION IN DATABASE & LOCAL STATE
       try {
