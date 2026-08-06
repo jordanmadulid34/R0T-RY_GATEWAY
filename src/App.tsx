@@ -120,8 +120,83 @@ async function fetchUserProfile(authUser: any): Promise<MemberProfile | null> {
   }
 }
 
+function getInitialTabAndRefFromUrl(): { tab: TabType; refId: string } {
+  if (typeof window === 'undefined') {
+    return { tab: 'Home', refId: '' };
+  }
+
+  const path = window.location.pathname.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  const refId = params.get('appRef') || params.get('ref') || params.get('id') || '';
+
+  let tab: TabType = 'Home';
+
+  if (path.includes('membership') || refId) {
+    tab = 'Membership';
+  } else if (path.includes('about') || path.includes('board') || path.includes('presidents') || path.includes('partnerships')) {
+    if (path.includes('board') || path.includes('leadership')) tab = 'Board of Directors';
+    else if (path.includes('presidents')) tab = 'Roster of Presidents';
+    else if (path.includes('partnerships') || path.includes('sister')) tab = 'Partnerships';
+    else tab = 'About Us';
+  } else if (path.includes('project')) {
+    tab = 'Projects';
+  } else if (path.includes('news')) {
+    tab = 'News';
+  } else if (path.includes('contact')) {
+    tab = 'Contact Us';
+  } else if (path.includes('announcement')) {
+    tab = 'Announcements';
+  } else if (path.includes('admin')) {
+    tab = 'Admin';
+  }
+
+  return { tab, refId };
+}
+
 function AppContent() {
-  const [activeTab, setActiveTab] = useState<TabType>('Home');
+  const [initialUrlInfo] = useState(() => getInitialTabAndRefFromUrl());
+  const [activeTab, setActiveTabState] = useState<TabType>(initialUrlInfo.tab);
+  const [urlAppRef, setUrlAppRef] = useState<string>(initialUrlInfo.refId);
+
+  const setActiveTab = (tab: TabType) => {
+    setActiveTabState(tab);
+    if (typeof window !== 'undefined') {
+      const pathMap: Record<TabType, string> = {
+        'Home': '/',
+        'About Us': '/about',
+        'Board of Directors': '/board',
+        'Roster of Presidents': '/presidents',
+        'Partnerships': '/partnerships',
+        'Projects': '/projects',
+        'News': '/news',
+        'Membership': '/membership',
+        'Contact Us': '/contact',
+        'Announcements': '/announcements',
+        'Admin': '/admin',
+      };
+      const newPath = pathMap[tab] || '/';
+      let search = '';
+      if (tab === 'Membership' && urlAppRef) {
+        search = `?appRef=${encodeURIComponent(urlAppRef)}`;
+      }
+      try {
+        window.history.pushState({}, '', `${newPath}${search}`);
+      } catch (e) {
+        // Ignore iframe location pushState restrictions if any
+      }
+    }
+  };
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const { tab, refId } = getInitialTabAndRefFromUrl();
+      setActiveTabState(tab);
+      if (refId) setUrlAppRef(refId);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   const [theme, setTheme] = useState<ThemeType>('dark');
   const [selectedFocusAreaId, setSelectedFocusAreaId] = useState<string>('all');
   const [isSignedIn, setIsSignedIn] = useState<boolean>(false);
@@ -274,6 +349,7 @@ function AppContent() {
             setIsSignedIn={setIsSignedIn}
             currentUser={currentUser}
             onOpenLogin={() => setIsLoginModalOpen(true)}
+            initialRefId={urlAppRef}
           />
         )}
 
@@ -284,6 +360,7 @@ function AppContent() {
             setIsSignedIn={setIsSignedIn}
             currentUser={currentUser}
             onOpenLogin={() => setIsLoginModalOpen(true)}
+            initialRefId={urlAppRef}
           />
         )}
 

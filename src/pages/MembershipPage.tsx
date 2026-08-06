@@ -128,6 +128,7 @@ interface MembershipPageProps {
   setIsSignedIn: (val: boolean) => void;
   onOpenLogin: () => void;
   currentUser?: MemberProfile;
+  initialRefId?: string;
 }
 
 type DashboardSubTab = 'overview' | 'applications' | 'events' | 'announcements' | 'attendance' | 'card' | 'directory';
@@ -138,8 +139,39 @@ export const MembershipPage: React.FC<MembershipPageProps> = ({
   setIsSignedIn,
   onOpenLogin,
   currentUser = ADMIN_DEMO_MEMBER,
+  initialRefId = '',
 }) => {
   const isDark = theme === 'dark';
+
+  const statusTrackerRef = useRef<HTMLDivElement>(null);
+
+  const [activeRefId, setActiveRefId] = useState<string>(() => {
+    if (initialRefId) return initialRefId;
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('appRef') || params.get('ref') || params.get('id') || '';
+    }
+    return '';
+  });
+
+  useEffect(() => {
+    const refToUse =
+      initialRefId ||
+      (typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('appRef') ||
+          new URLSearchParams(window.location.search).get('ref') ||
+          new URLSearchParams(window.location.search).get('id') ||
+          ''
+        : '');
+    if (refToUse) {
+      setActiveRefId(refToUse);
+      setTimeout(() => {
+        if (statusTrackerRef.current) {
+          statusTrackerRef.current.scrollIntoView({ behavior: 'smooth' });
+        }
+      }, 400);
+    }
+  }, [initialRefId]);
 
   // Hero background slideshow state
   const [heroSlideIndex, setHeroSlideIndex] = useState(0);
@@ -2032,8 +2064,8 @@ export const MembershipPage: React.FC<MembershipPageProps> = ({
       </section>
 
       {/* CANDIDATE STATUS & INTERVIEW TRACKER */}
-      <section className="scroll-mt-24">
-        <ApplicantStatusTracker theme={theme} />
+      <section ref={statusTrackerRef} className="scroll-mt-24">
+        <ApplicantStatusTracker theme={theme} initialRefId={activeRefId} />
       </section>
 
       {/* SECTION 7: ONLINE APPLICATION (Summary + QR Code + Direct Link + Interactive Form) */}
