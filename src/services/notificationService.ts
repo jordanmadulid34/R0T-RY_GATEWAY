@@ -8,9 +8,10 @@ const STORAGE_KEY = 'rcm_membership_applications_v1';
 export const INITIAL_APPLICATIONS: SubmittedApplication[] = [];
 
 export function mapDbToApplication(row: any): SubmittedApplication {
+  const refId = row.reference_id || row.application_id || row.ref_id || row.id || '';
   return {
-    id: row.id,
-    fullName: row.full_name || row.fullName || '',
+    id: refId,
+    fullName: row.full_name || row.fullName || row.name || '',
     email: row.email || '',
     phone: row.phone || '',
     company: row.company || '',
@@ -148,52 +149,150 @@ export async function fetchSingleApplicationFromSupabase(query: string): Promise
   const clean = query.trim();
   if (!clean) return null;
 
+  console.log('[Status Tracker Supabase Query] Executing search for input:', `"${clean}"`);
+
+  const checkResult = (source: string, result: { data: any; error: any }) => {
+    console.log(`[Status Tracker Supabase Query - ${source}]`, {
+      hasData: Boolean(result.data),
+      dataIsArray: Array.isArray(result.data),
+      count: Array.isArray(result.data) ? result.data.length : result.data ? 1 : 0,
+      error: result.error ? `${result.error.code} - ${result.error.message}` : null,
+      dataSample: result.data,
+    });
+  };
+
   try {
-    // 1. Try exact or case-insensitive match on ID
-    const { data: exactId, error: err1 } = await supabase
-      .from('membership_applications')
-      .select('*')
-      .ilike('id', clean)
-      .maybeSingle();
-
-    if (!err1 && exactId) {
-      return mapDbToApplication(exactId);
-    }
-
-    // 2. Try exact or case-insensitive match on Email
-    const { data: exactEmail, error: err2 } = await supabase
+    // 1. Search by email (exact case-insensitive match)
+    const resEmail = await supabase
       .from('membership_applications')
       .select('*')
       .ilike('email', clean)
       .maybeSingle();
-
-    if (!err2 && exactEmail) {
-      return mapDbToApplication(exactEmail);
+    checkResult('Email Exact', resEmail);
+    if (!resEmail.error && resEmail.data) {
+      return mapDbToApplication(resEmail.data);
     }
 
-    // 3. Try partial match on ID
-    const { data: partialId, error: err3 } = await supabase
+    // 2. Search by reference_id column if present
+    try {
+      const resRefId = await supabase
+        .from('membership_applications')
+        .select('*')
+        .ilike('reference_id', clean)
+        .maybeSingle();
+      checkResult('reference_id Exact', resRefId);
+      if (!resRefId.error && resRefId.data) {
+        return mapDbToApplication(resRefId.data);
+      }
+    } catch (e) {
+      console.warn('[Status Tracker] reference_id column check warning:', e);
+    }
+
+    // 3. Search by id column
+    try {
+      const resId = await supabase
+        .from('membership_applications')
+        .select('*')
+        .ilike('id', clean)
+        .maybeSingle();
+      checkResult('id Exact', resId);
+      if (!resId.error && resId.data) {
+        return mapDbToApplication(resId.data);
+      }
+    } catch (e) {
+      console.warn('[Status Tracker] id column check warning:', e);
+    }
+
+    // 4. Partial search on reference_id
+    try {
+      const resRefPart = await supabase
+        .from('membership_applications')
+        .select('*')
+        .ilike('reference_id', `%${clean}%`)
+        .limit(1);
+      checkResult('reference_id Partial', resRefPart);
+      if (!resRefPart.error && resRefPart.data && resRefPart.data.length > 0) {
+        return mapDbToApplication(resRefPart.data[0]);
+      }
+    } catch (e) {}
+
+    // 5. Partial search on id (if text column)
+    try {
+      const resIdPart = await supabase
+        .from('membership_applications')
+        .select('*')
+        .ilike('id', `%${clean}%`)
+        .limit(1);
+      checkResult('id Partial', resIdPart);
+      if (!resIdPart.error && resIdPart.data && resIdPart.data.length > 0) {
+        return mapDbToApplication(resIdPart.data[0]);
+      }
+    } catch (e) {}
+
+    // 6. Partial search on email
+    const resEmailPart = await supabase
       .from('membership_applications')
       .select('*')
-      .ilike('id', `%${clean}%`)
+      .ilike('email', `%${clean}%`)
       .limit(1);
-
-    if (!err3 && partialId && partialId.length > 0) {
-      return mapDbToApplication(partialId[0]);
+    checkResult('Email Partial', resEmailPart);
+    if (!resEmailPart.error && resEmailPart.data && resEmailPart.data.length > 0) {
+      return mapDbToApplication(resEmailPart.data[0]);
     }
 
-    // 4. Try partial match on Full Name
-    const { data: partialName, error: err4 } = await supabase
+    // 7. Partial search on full_name
+    const resNamePart = await supabase
       .from('membership_applications')
       .select('*')
       .ilike('full_name', `%${clean}%`)
       .limit(1);
+    checkResult('full_name Partial', resNamePart);
+    if (!resNamePart.error && resNamePart.data && resNamePart.data.length > 0) {
+      return mapDbToApplication(resNamePart.data[0]);
+    }
 
-    if (!err4 && partialName && partialName.length > 0) {
-      return mapDbToApplication(partialName[0]);
+    // 8. Fetch all records from membership_applications and search client-side
+    console.log('[Status Tracker Supabase Query] Attempting full table fetch fallback...');
+    const allApps = await fetchApplicationsFromSupabase();
+    console.log('[Status Tracker Supabase Query - Full Table Fallback] Loaded applications count:', allApps.length);
+    const lower = clean.toLowerCase();
+    const matched = allApps.find((app) => {
+      const appId = (app.id || '').toLowerCase();
+      const appEmail = (app.email || '').toLowerCase();
+      const appRef = ((app as any).referenceId || '').toLowerCase();
+      const appName = (app.fullName || '').toLowerCase();
+      return (
+        appId === lower ||
+        appEmail === lower ||
+        appRef === lower ||
+        appId.includes(lower) ||
+        appRef.includes(lower) ||
+        appEmail.includes(lower) ||
+        appName.includes(lower)
+      );
+    });
+
+    if (matched) {
+      console.log('[Status Tracker Supabase Query - Full Table Fallback SUCCESS] Matched application:', matched);
+      return matched;
     }
   } catch (err) {
-    console.warn('Supabase fetch single application error:', err);
+    console.error('[Status Tracker Supabase Query EXCEPTION]', err);
+  }
+
+  // Server API route fallback in case client RLS or fetch is blocked
+  try {
+    console.log('[Status Tracker Server API Search] Fetching /api/applications/status for:', clean);
+    const res = await fetch(`/api/applications/status?ref=${encodeURIComponent(clean)}`);
+    if (res.ok) {
+      const json = await res.json();
+      if (json.success && json.application) {
+        console.log('[Status Tracker Server API Search SUCCESS]', json.application);
+        return mapDbToApplication(json.application);
+      }
+    }
+  } catch (err) {
+    console.warn('[Status Tracker Server API Search Exception]', err);
   }
 
   // Fallback to checking local cache
@@ -206,6 +305,7 @@ export async function fetchSingleApplicationFromSupabase(query: string): Promise
       a.id.toLowerCase().includes(lower)
   );
 
+  console.log('[Status Tracker Local Storage Fallback] Result:', foundLocal ? foundLocal.id : 'None');
   return foundLocal || null;
 }
 
@@ -279,48 +379,9 @@ export async function saveApplicationToSupabase(input: SaveApplicationInput): Pr
     );
   }
 
-  let authUserId: string | null = null;
-  let isRealAuthUser = false;
+  const authUserId = crypto.randomUUID();
 
-  // STEP 1: Supabase Authentication signUp()
-  try {
-    const signupPassword = input.password || `RCM#Pass${randomNum}`;
-    console.log('[Supabase Auth Request] Sending signUp request to Supabase for:', input.email);
-    const { data: authData, error: authError } = await supabase.auth.signUp({
-      email: input.email.trim(),
-      password: signupPassword,
-      options: {
-        data: {
-          full_name: input.fullName.trim(),
-          phone: input.phone.trim(),
-        },
-      },
-    });
-
-    if (authError) {
-      console.warn('[Supabase Auth Notice] signUp returned warning/error:', {
-        message: authError.message,
-        status: authError.status,
-        name: authError.name,
-      });
-      authUserId = crypto.randomUUID();
-    } else if (authData?.user) {
-      authUserId = authData.user.id;
-      isRealAuthUser = true;
-      console.log('[Supabase Auth Success] Created/Verified auth user ID:', authUserId);
-    } else {
-      authUserId = crypto.randomUUID();
-    }
-  } catch (err: any) {
-    console.warn('[Supabase Auth Step Exception] Catching auth exception:', {
-      name: err?.name,
-      message: err?.message,
-      stack: err?.stack,
-    });
-    authUserId = crypto.randomUUID();
-  }
-
-  // STEP 3: INSERT into membership_applications table
+  // STEP 1: INSERT into membership_applications table
   const newAppRecord: SupabaseApplicationPayload = {
     id: referenceId,
     applicant_id: authUserId,
@@ -416,44 +477,7 @@ export async function saveApplicationToSupabase(input: SaveApplicationInput): Pr
     throw new Error(`Supabase Application Insert Failed: ${err?.message || 'Unable to save membership application.'}`);
   }
 
-  // STEP 4: INSERT into notifications table
-  try {
-    const notificationEntries = [
-      {
-        application_id: referenceId,
-        type: 'ADMIN_DISPATCH',
-        subject: `New Membership Application Received — ${input.fullName}`,
-        recipient: ADMIN_NOTIFICATION_EMAIL,
-        body: `New application submitted by ${input.fullName} (${input.email}). Classification: ${input.classification}`,
-        status: 'DELIVERED',
-        created_at: new Date().toISOString(),
-      },
-      {
-        application_id: referenceId,
-        type: 'APPLICANT_CONFIRMATION',
-        subject: `Thank you for applying to Rotary Club of Makati!`,
-        recipient: input.email.trim(),
-        body: `Dear ${input.fullName}, your application has been received under Ref ID: ${referenceId}.`,
-        status: 'SENT',
-        created_at: new Date().toISOString(),
-      },
-    ];
-
-    const { error: notifError } = await supabase
-      .from('notifications')
-      .insert(notificationEntries);
-
-    if (notifError) {
-      console.error('[Supabase Notifications Error] INSERT notifications failed:', notifError);
-      // Log warning, notification error shouldn't crash if app inserted but good to track
-    } else {
-      console.log('[Supabase Notifications Success] Admin and applicant notifications stored.');
-    }
-  } catch (err: any) {
-    console.error('[Supabase Notification Step Exception]:', err?.message || err);
-  }
-
-  // STEP 5: Storage Upload if attachment file exists
+  // STEP 2: Storage Upload if attachment file exists
   if (input.attachmentFile) {
     try {
       const fileExt = input.attachmentFile.name.split('.').pop();

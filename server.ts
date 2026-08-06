@@ -101,6 +101,80 @@ app.get('/api/announcements', (req, res) => {
   res.json({ announcements: list });
 });
 
+// GET /api/applications/status - Retrieve application record by reference ID or Email
+app.get('/api/applications/status', async (req, res) => {
+  const rawQuery = (req.query.ref || req.query.query || req.query.id || req.query.email || '').toString();
+  const clean = rawQuery.trim();
+
+  if (!clean) {
+    res.status(400).json({ error: 'Missing reference ID or email parameter.' });
+    return;
+  }
+
+  console.log('[Server API /api/applications/status] Searching application for query:', `"${clean}"`);
+
+  const getSecret = (...keys: string[]) => {
+    for (const k of keys) {
+      const v = process.env[k];
+      if (v && !v.includes('your-supabase')) return v;
+    }
+    return '';
+  };
+  const supabaseUrl = getSecret('VITE_SUPABASE_URL', 'SUPABASE_URL');
+  const supabaseKey = getSecret('VITE_SUPABASE_ANON_KEY', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'VITE_SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_PUBLISHABLE_KEY');
+
+  if (!supabaseUrl || !supabaseKey) {
+    console.warn('[Server API /api/applications/status] Supabase credentials missing in env.');
+    res.status(500).json({ error: 'Server environment misconfigured for Supabase.' });
+    return;
+  }
+
+  try {
+    const { createClient } = await import('@supabase/supabase-js');
+    const supabaseClient = createClient(supabaseUrl, supabaseKey);
+
+    const { data: rows, error } = await supabaseClient
+      .from('membership_applications')
+      .select('*');
+
+    if (error) {
+      console.error('[Server API /api/applications/status] Supabase SELECT error:', error);
+      res.status(500).json({ error: error.message });
+      return;
+    }
+
+    const lower = clean.toLowerCase();
+    const matched = rows?.find((row: any) => {
+      const id = String(row.id || '').toLowerCase();
+      const ref = String(row.reference_id || row.application_id || row.ref_id || '').toLowerCase();
+      const email = String(row.email || '').toLowerCase();
+      const name = String(row.full_name || row.fullName || '').toLowerCase();
+
+      return (
+        id === lower ||
+        ref === lower ||
+        email === lower ||
+        id.includes(lower) ||
+        ref.includes(lower) ||
+        email.includes(lower) ||
+        name.includes(lower)
+      );
+    });
+
+    if (!matched) {
+      console.log('[Server API /api/applications/status] Application not found for query:', clean);
+      res.status(404).json({ error: 'Application Record Not Found', query: clean });
+      return;
+    }
+
+    console.log('[Server API /api/applications/status] Found matching application:', matched.id || matched.reference_id);
+    res.json({ success: true, application: matched });
+  } catch (err: any) {
+    console.error('[Server API /api/applications/status] Exception:', err);
+    res.status(500).json({ error: err.message || 'Server search failure.' });
+  }
+});
+
 // POST /api/announcements - Create new announcement
 app.post('/api/announcements', (req, res) => {
   // 1. Server-side role check

@@ -1,27 +1,37 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
-const getEnv = (key: string): string => {
-  const metaEnv = (import.meta as any)?.env;
-  if (metaEnv && metaEnv[key]) {
-    return metaEnv[key];
-  }
-  if (typeof process !== 'undefined' && process.env && process.env[key]) {
-    return process.env[key] as string;
+const getRawUrl = (): string => {
+  const urlFromMeta = import.meta.env.VITE_SUPABASE_URL || import.meta.env.SUPABASE_URL;
+  if (urlFromMeta && !urlFromMeta.includes('your-supabase')) return urlFromMeta;
+
+  if (typeof process !== 'undefined' && process.env) {
+    const urlFromProc = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
+    if (urlFromProc && !urlFromProc.includes('your-supabase')) return urlFromProc;
   }
   return '';
 };
 
-export const SUPABASE_URL =
-  getEnv('VITE_SUPABASE_URL') ||
-  getEnv('SUPABASE_URL') ||
-  'https://your-supabase-project.supabase.co';
+const getRawKey = (): string => {
+  const keyFromMeta =
+    import.meta.env.VITE_SUPABASE_ANON_KEY ||
+    import.meta.env.SUPABASE_ANON_KEY ||
+    import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    import.meta.env.SUPABASE_PUBLISHABLE_KEY;
+  if (keyFromMeta && !keyFromMeta.includes('your-supabase')) return keyFromMeta;
 
-export const SUPABASE_ANON_KEY =
-  getEnv('VITE_SUPABASE_ANON_KEY') ||
-  getEnv('SUPABASE_ANON_KEY') ||
-  getEnv('VITE_SUPABASE_PUBLISHABLE_KEY') ||
-  getEnv('SUPABASE_PUBLISHABLE_KEY') ||
-  'your-supabase-anon-key';
+  if (typeof process !== 'undefined' && process.env) {
+    const keyFromProc =
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.SUPABASE_PUBLISHABLE_KEY;
+    if (keyFromProc && !keyFromProc.includes('your-supabase')) return keyFromProc;
+  }
+  return '';
+};
+
+export const SUPABASE_URL = getRawUrl();
+export const SUPABASE_ANON_KEY = getRawKey();
 
 export const isSupabaseConfigured = (): boolean => {
   return (
@@ -97,12 +107,16 @@ export async function testSupabaseConnection(): Promise<ConnectionTestResult> {
   }
 }
 
-export const supabase: SupabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-  auth: {
-    persistSession: true,
-    autoRefreshToken: true,
-  },
-});
+export const supabase: SupabaseClient = createClient(
+  SUPABASE_URL || 'https://placeholder.supabase.co',
+  SUPABASE_ANON_KEY || 'placeholder-key',
+  {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+    },
+  }
+);
 
 export interface SupabaseProfile {
   id?: string;
