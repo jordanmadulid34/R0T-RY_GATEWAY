@@ -20,6 +20,7 @@ import { SubmittedApplication } from '../data/rcmMemberData';
 import {
   getSavedApplications,
   fetchApplicationsFromSupabase,
+  fetchSingleApplicationFromSupabase,
   updateApplicationDetailsInSupabase,
 } from '../services/notificationService';
 import { calculateInterviewWeek, formatReadableDate, formatReadableTime } from '../utils/dateUtils';
@@ -49,6 +50,9 @@ export const ApplicantStatusTracker: React.FC<ApplicantStatusTrackerProps> = ({
   const [actionSuccessMsg, setActionSuccessMsg] = useState<string>('');
 
   useEffect(() => {
+    if (initialRefId) {
+      setSearchRef(initialRefId);
+    }
     loadApplications();
   }, [initialRefId]);
 
@@ -58,7 +62,8 @@ export const ApplicantStatusTracker: React.FC<ApplicantStatusTrackerProps> = ({
       const apps = await fetchApplicationsFromSupabase();
       setAllApps(apps || []);
       if (initialRefId) {
-        handleSearch(initialRefId, apps || []);
+        setSearchRef(initialRefId);
+        await handleSearch(initialRefId, apps || []);
       }
     } catch (e) {
       console.error('Error loading applications from Supabase:', e);
@@ -68,20 +73,39 @@ export const ApplicantStatusTracker: React.FC<ApplicantStatusTrackerProps> = ({
     }
   };
 
-  const handleSearch = (query: string, appList: SubmittedApplication[] = allApps) => {
+  const handleSearch = async (query: string, appList: SubmittedApplication[] = allApps) => {
     setHasSearched(true);
     setActionSuccessMsg('');
-    const trimmed = query.trim().toLowerCase();
+    const trimmed = query.trim();
     if (!trimmed) {
       setMatchedApp(null);
       return;
     }
 
-    const found = appList.find(
+    setSearchRef(trimmed);
+    const lower = trimmed.toLowerCase();
+
+    // 1. Search in memory list first
+    const listToSearch = appList.length > 0 ? appList : allApps;
+    let found = listToSearch.find(
       (app) =>
-        app.id.toLowerCase() === trimmed ||
-        app.email.toLowerCase() === trimmed
+        app.id.toLowerCase() === lower ||
+        app.email.toLowerCase() === lower ||
+        app.id.toLowerCase().includes(lower)
     );
+
+    // 2. If not found in local memory, run direct Supabase query
+    if (!found) {
+      setIsLoading(true);
+      try {
+        found = await fetchSingleApplicationFromSupabase(trimmed) || undefined;
+      } catch (err) {
+        console.warn('Direct fetch application error:', err);
+      } finally {
+        setIsLoading(false);
+      }
+    }
+
     setMatchedApp(found || null);
   };
 
@@ -246,15 +270,46 @@ export const ApplicantStatusTracker: React.FC<ApplicantStatusTrackerProps> = ({
       )}
 
       {/* RESULT SECTION */}
-      {hasSearched && (
+      {isLoading ? (
+        <div className="p-8 text-center rounded-3xl border border-[#F7A81B]/30 bg-black/20 space-y-3">
+          <Loader2 className="w-8 h-8 text-[#F7A81B] animate-spin mx-auto" />
+          <p className="text-xs font-montserrat font-bold uppercase tracking-wider text-[#F7A81B]">
+            Searching database for Reference ID...
+          </p>
+        </div>
+      ) : hasSearched && (
         <>
           {!matchedApp ? (
-            <div className="p-8 text-center rounded-3xl border border-dashed border-white/20 space-y-3">
+            <div className="p-8 text-center rounded-3xl border border-dashed border-amber-500/40 bg-amber-500/5 space-y-4">
               <AlertCircle className="w-10 h-10 text-amber-400 mx-auto" />
-              <h3 className="font-serif text-lg font-bold">Application Not Found</h3>
-              <p className="text-xs opacity-80 max-w-md mx-auto">
-                No application matches <strong>"{searchRef}"</strong>. Please check your Reference ID or email address, or contact the Secretariat at (632) 8997863.
+              <div>
+                <h3 className="font-serif text-lg font-bold">Application Record Not Found</h3>
+                <p className="text-xs opacity-80 max-w-md mx-auto mt-1">
+                  No application matches Reference ID / Email: <strong className="text-[#F7A81B]">{searchRef || initialRefId || 'N/A'}</strong>.
+                </p>
+              </div>
+              <p className="text-xs opacity-70 max-w-lg mx-auto">
+                If you recently submitted your application, please allow a few moments for synchronization or contact the Secretariat at <a href="mailto:secretariat@rotaryclubmakati.org" className="text-[#F7A81B] underline">secretariat@rotaryclubmakati.org</a> / (632) 8997863.
               </p>
+              {allApps.length > 0 && (
+                <div className="pt-2">
+                  <span className="text-[11px] font-montserrat font-bold uppercase tracking-wider text-[#F7A81B] block mb-2">
+                    Or select an active application to view:
+                  </span>
+                  <div className="flex flex-wrap gap-2 justify-center">
+                    {allApps.slice(0, 5).map((a) => (
+                      <button
+                        key={a.id}
+                        type="button"
+                        onClick={() => handleSearch(a.id)}
+                        className="text-xs font-mono bg-white/10 hover:bg-[#F7A81B] hover:text-[#011E41] px-3 py-1.5 rounded-xl border border-white/20 transition-all cursor-pointer"
+                      >
+                        {a.id} ({a.fullName.split(' ')[0]})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-8 animate-fadeIn">

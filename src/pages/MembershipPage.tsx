@@ -1369,6 +1369,11 @@ export const MembershipPage: React.FC<MembershipPageProps> = ({
         </div>
       </section>
 
+      {/* CANDIDATE STATUS & INTERVIEW TRACKER */}
+      <section ref={statusTrackerRef} className="scroll-mt-24">
+        <ApplicantStatusTracker theme={theme} initialRefId={activeRefId} />
+      </section>
+
       {/* MEMBERSHIP VIDEO LIGHTBOX MODAL */}
       {isMembershipVideoOpen && (
         <div
@@ -2061,11 +2066,6 @@ export const MembershipPage: React.FC<MembershipPageProps> = ({
             </form>
           )}
         </div>
-      </section>
-
-      {/* CANDIDATE STATUS & INTERVIEW TRACKER */}
-      <section ref={statusTrackerRef} className="scroll-mt-24">
-        <ApplicantStatusTracker theme={theme} initialRefId={activeRefId} />
       </section>
 
       {/* SECTION 7: ONLINE APPLICATION (Summary + QR Code + Direct Link + Interactive Form) */}

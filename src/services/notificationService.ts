@@ -174,6 +174,36 @@ export async function fetchApplicationsFromSupabase(): Promise<SubmittedApplicat
   return allApps;
 }
 
+export async function fetchSingleApplicationFromSupabase(query: string): Promise<SubmittedApplication | null> {
+  const clean = query.trim();
+  if (!clean) return null;
+
+  try {
+    const { data, error } = await supabase
+      .from('membership_applications')
+      .select('*')
+      .or(`id.eq.${clean},id.ilike.%${clean}%,email.ilike.${clean}`);
+
+    if (!error && data && data.length > 0) {
+      return mapDbToApplication(data[0]);
+    }
+  } catch (err) {
+    console.warn('Supabase fetch single application error:', err);
+  }
+
+  // Fallback to checking local cache
+  const localApps = getSavedApplications();
+  const lower = clean.toLowerCase();
+  const foundLocal = localApps.find(
+    (a) =>
+      a.id.toLowerCase() === lower ||
+      a.email.toLowerCase() === lower ||
+      a.id.toLowerCase().includes(lower)
+  );
+
+  return foundLocal || null;
+}
+
 export function getSavedApplications(): SubmittedApplication[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
